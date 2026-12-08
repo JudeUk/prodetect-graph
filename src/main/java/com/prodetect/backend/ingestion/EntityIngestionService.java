@@ -50,6 +50,14 @@ public class EntityIngestionService {
             Map<String, Object> payload
     ) {
 
+        System.out.println("========== INGEST DEBUG ==========");
+        System.out.println("Institution ID: [" + institutionId + "]");
+        System.out.println("Entity Type: [" + entityType + "]");
+        System.out.println("Entity Type Valid: " +
+            SAFE_NAME.matcher(entityType).matches());
+        System.out.println("==================================");
+
+
         // 1. Validate entity type
         if (!SAFE_NAME.matcher(entityType).matches()) {
             throw new IllegalArgumentException("Invalid entity type.");
@@ -92,7 +100,7 @@ public class EntityIngestionService {
                     "Entity schema must have exactly one unique identifier field."
             );
         }
-
+        
         // 5. Validate payload and prepare Neo4j properties
         Map<String, Object> properties = validatePayload(fields, payload);
 

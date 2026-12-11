@@ -1,13 +1,15 @@
-
 package com.prodetect.backend.ingestion;
 
+import com.prodetect.backend.schema.SchemaRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Map;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/relationships")
+@CrossOrigin(origins = "http://localhost:4200")
 public class EntityRelationshipController {
 
     private final EntityRelationshipService relationshipService;
@@ -18,18 +20,54 @@ public class EntityRelationshipController {
         this.relationshipService = relationshipService;
     }
 
-    @PostMapping("/{institutionId}/{sourceEntity}/{relationshipName}")
-    public Map<String, Object> createRelationship(
+    @GetMapping("/{institutionId}/{sourceEntity}")
+    public List<SchemaRequest.RelationshipDefinition> listDefinitions(
+            @PathVariable String institutionId,
+            @PathVariable String sourceEntity
+    ) {
+        return relationshipService.listDefinitions(institutionId, sourceEntity);
+    }
+
+    @PostMapping("/{institutionId}/{sourceEntity}")
+    @ResponseStatus(HttpStatus.CREATED)
+    public SchemaRequest.RelationshipDefinition createDefinition(
+            @PathVariable String institutionId,
+            @PathVariable String sourceEntity,
+            @Valid @RequestBody SchemaRequest.RelationshipDefinition definition
+    ) {
+        return relationshipService.createDefinition(
+                institutionId,
+                sourceEntity,
+                definition
+        );
+    }
+
+    @PutMapping("/{institutionId}/{sourceEntity}/{relationshipName}")
+    public SchemaRequest.RelationshipDefinition updateDefinition(
             @PathVariable String institutionId,
             @PathVariable String sourceEntity,
             @PathVariable String relationshipName,
-            @Valid @RequestBody RelationshipRequest request
+            @Valid @RequestBody SchemaRequest.RelationshipDefinition definition
     ) {
-        return relationshipService.createRelationship(
+        return relationshipService.updateDefinition(
                 institutionId,
                 sourceEntity,
                 relationshipName,
-                request
+                definition
+        );
+    }
+
+    @DeleteMapping("/{institutionId}/{sourceEntity}/{relationshipName}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteDefinition(
+            @PathVariable String institutionId,
+            @PathVariable String sourceEntity,
+            @PathVariable String relationshipName
+    ) {
+        relationshipService.deleteDefinition(
+                institutionId,
+                sourceEntity,
+                relationshipName
         );
     }
 }

@@ -21,7 +21,12 @@ public record SchemaRequest(
             boolean unique
     ) {}
 
+    /**
+     * Defines an edge from sourceEntity to targetEntity, matched by the
+     * configured source and target fields.
+     */
     public record RelationshipDefinition(
+            @NotBlank String sourceEntity,
             @NotBlank String name,
             @NotBlank String targetEntity,
             @NotBlank String sourceField,

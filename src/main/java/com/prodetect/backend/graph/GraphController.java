@@ -8,7 +8,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/graph")
-@CrossOrigin(origins = "http://localhost:4200")
 public class GraphController {
 
     private final Neo4jClient neo4jClient;

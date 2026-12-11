@@ -7,7 +7,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/transactions/flow")
-@CrossOrigin(origins = "http://localhost:4200")
 public class TransactionFlowInvestigationController {
 
     private final TransactionFlowInvestigationService service;

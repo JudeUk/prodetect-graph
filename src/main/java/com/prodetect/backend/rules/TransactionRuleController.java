@@ -9,7 +9,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/rules")
-@CrossOrigin(origins = "http://localhost:4200")
 public class TransactionRuleController {
 
     private final TransactionRuleService ruleService;

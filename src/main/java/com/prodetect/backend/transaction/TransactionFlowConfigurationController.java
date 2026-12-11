@@ -10,7 +10,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/transaction-flows")
-@CrossOrigin(origins = "http://localhost:4200")
 public class TransactionFlowConfigurationController {
 
     private final TransactionFlowConfigurationService service;

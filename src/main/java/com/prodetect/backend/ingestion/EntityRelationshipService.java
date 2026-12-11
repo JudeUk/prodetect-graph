@@ -1,8 +1,8 @@
-
 package com.prodetect.backend.ingestion;
 
 import com.prodetect.backend.schema.EntitySchema;
 import com.prodetect.backend.schema.EntitySchemaRepository;
+import com.prodetect.backend.schema.RelationshipDefinitionValidator;
 import com.prodetect.backend.schema.SchemaRequest;
 import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.stereotype.Service;
@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -17,101 +18,196 @@ import java.util.Map;
 public class EntityRelationshipService {
 
     private final EntitySchemaRepository schemaRepository;
+    private final RelationshipDefinitionValidator relationshipValidator;
     private final Neo4jClient neo4jClient;
     private final ObjectMapper objectMapper;
 
     public EntityRelationshipService(
             EntitySchemaRepository schemaRepository,
+            RelationshipDefinitionValidator relationshipValidator,
             Neo4jClient neo4jClient,
             ObjectMapper objectMapper
     ) {
         this.schemaRepository = schemaRepository;
+        this.relationshipValidator = relationshipValidator;
         this.neo4jClient = neo4jClient;
         this.objectMapper = objectMapper;
     }
 
+    @Transactional(readOnly = true)
+    public List<SchemaRequest.RelationshipDefinition> listDefinitions(
+            String institutionId,
+            String sourceEntity
+    ) {
+        return readDefinitions(findSourceSchema(institutionId, sourceEntity));
+    }
+
     @Transactional
-    public Map<String, Object> createRelationship(
+    public SchemaRequest.RelationshipDefinition createDefinition(
+            String institutionId,
+            String sourceEntity,
+            SchemaRequest.RelationshipDefinition definition
+    ) {
+        EntitySchema sourceSchema = findSourceSchema(institutionId, sourceEntity);
+        validateDefinition(institutionId, sourceEntity, sourceSchema, definition);
+
+        List<SchemaRequest.RelationshipDefinition> definitions =
+                new ArrayList<>(readDefinitions(sourceSchema));
+        if (definitions.stream().anyMatch(existing ->
+                existing.name().equals(definition.name()))) {
+            throw new IllegalArgumentException(
+                    "Relationship definition already exists: " + definition.name()
+            );
+        }
+
+        definitions.add(definition);
+        saveDefinitions(sourceSchema, definitions);
+        return definition;
+    }
+
+    @Transactional
+    public SchemaRequest.RelationshipDefinition updateDefinition(
             String institutionId,
             String sourceEntity,
             String relationshipName,
-            RelationshipRequest request
+            SchemaRequest.RelationshipDefinition definition
     ) {
-        EntitySchema schema = schemaRepository
+        if (!relationshipName.equals(definition.name())) {
+            throw new IllegalArgumentException(
+                    "Relationship name in the path must match the request."
+            );
+        }
+
+        EntitySchema sourceSchema = findSourceSchema(institutionId, sourceEntity);
+        validateDefinition(institutionId, sourceEntity, sourceSchema, definition);
+
+        List<SchemaRequest.RelationshipDefinition> definitions =
+                new ArrayList<>(readDefinitions(sourceSchema));
+        int index = findDefinitionIndex(definitions, relationshipName);
+        definitions.set(index, definition);
+        saveDefinitions(sourceSchema, definitions);
+        return definition;
+    }
+
+    @Transactional
+    public void deleteDefinition(
+            String institutionId,
+            String sourceEntity,
+            String relationshipName
+    ) {
+        EntitySchema sourceSchema = findSourceSchema(institutionId, sourceEntity);
+        List<SchemaRequest.RelationshipDefinition> definitions =
+                new ArrayList<>(readDefinitions(sourceSchema));
+        int index = findDefinitionIndex(definitions, relationshipName);
+        definitions.remove(index);
+        saveDefinitions(sourceSchema, definitions);
+
+        neo4jClient.query("""
+                MATCH ()-[relationship:RELATED_TO {
+                    institutionId: $institutionId,
+                    relationshipKind: 'CONFIGURED',
+                    relationshipDefinitionId: $definitionId
+                }]-()
+                DELETE relationship
+                """)
+                .bindAll(Map.of(
+                        "institutionId", institutionId,
+                        "definitionId", definitionId(sourceEntity, relationshipName)
+                ))
+                .run();
+    }
+
+    private void validateDefinition(
+            String institutionId,
+            String sourceEntity,
+            EntitySchema sourceSchema,
+            SchemaRequest.RelationshipDefinition definition
+    ) {
+        relationshipValidator.validate(
+                institutionId,
+                sourceEntity,
+                readFields(sourceSchema),
+                definition
+        );
+    }
+
+    private EntitySchema findSourceSchema(String institutionId, String sourceEntity) {
+        return schemaRepository
                 .findByInstitutionIdAndName(institutionId, sourceEntity)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Source entity schema not found: " + sourceEntity
                 ));
+    }
 
-        List<SchemaRequest.RelationshipDefinition> relationships;
-
+    private List<SchemaRequest.RelationshipDefinition> readDefinitions(
+            EntitySchema schema
+    ) {
+        String relationshipsJson = schema.getRelationshipsJson();
+        if (relationshipsJson == null || relationshipsJson.isBlank()) {
+            return List.of();
+        }
         try {
-            relationships = objectMapper.readValue(
-                    schema.getRelationshipsJson(),
-                    new TypeReference<List<SchemaRequest.RelationshipDefinition>>() {}
+            List<SchemaRequest.RelationshipDefinition> definitions =
+                    objectMapper.readValue(
+                            relationshipsJson,
+                            new TypeReference<List<SchemaRequest.RelationshipDefinition>>() {}
+                    );
+            return definitions.stream()
+                    .map(definition -> definition.sourceEntity() == null
+                            ? new SchemaRequest.RelationshipDefinition(
+                                    schema.getName(),
+                                    definition.name(),
+                                    definition.targetEntity(),
+                                    definition.sourceField(),
+                                    definition.targetField()
+                            )
+                            : definition)
+                    .toList();
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "Could not read relationship definitions.",
+                    e
+            );
+        }
+    }
+
+    private List<SchemaRequest.FieldDefinition> readFields(EntitySchema schema) {
+        try {
+            return objectMapper.readValue(
+                    schema.getFieldsJson(),
+                    new TypeReference<List<SchemaRequest.FieldDefinition>>() {}
             );
         } catch (Exception e) {
-            throw new IllegalStateException("Could not read relationship schema", e);
+            throw new IllegalStateException(
+                    "Could not read source entity schema.",
+                    e
+            );
         }
+    }
 
-        SchemaRequest.RelationshipDefinition definition = relationships.stream()
-                .filter(r -> r.name().equals(relationshipName))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Relationship not configured: " + relationshipName
-                ));
+    private void saveDefinitions(
+            EntitySchema sourceSchema,
+            List<SchemaRequest.RelationshipDefinition> definitions
+    ) {
+        sourceSchema.setRelationshipsJson(objectMapper.writeValueAsString(definitions));
+        schemaRepository.save(sourceSchema);
+    }
 
-        String targetEntity = definition.targetEntity();
-        String sourceField = definition.sourceField();
-        String targetField = definition.targetField();
-
-        String cypher = """
-                MATCH (source:Entity {
-                    institutionId: $institutionId,
-                    entityType: $sourceEntity
-                })
-                WHERE source[$sourceField] = $sourceValue
-
-                MATCH (target:Entity {
-                    institutionId: $institutionId,
-                    entityType: $targetEntity
-                })
-                WHERE target[$targetField] = $targetValue
-
-                MERGE (source)-[r:RELATED_TO {
-                    institutionId: $institutionId,
-                    relationshipType: $relationshipName
-                }]->(target)
-
-                ON CREATE SET r.createdAt = datetime()
-                SET r.updatedAt = datetime()
-
-                RETURN
-                    source.entityId AS sourceId,
-                    source.entityType AS sourceEntity,
-                    target.entityId AS targetId,
-                    target.entityType AS targetEntity,
-                    r.relationshipType AS relationshipType
-                """;
-
-        Map<String, Object> result = neo4jClient.query(cypher)
-                .bind(institutionId).to("institutionId")
-                .bind(sourceEntity).to("sourceEntity")
-                .bind(targetEntity).to("targetEntity")
-                .bind(sourceField).to("sourceField")
-                .bind(targetField).to("targetField")
-                .bind(request.sourceValue()).to("sourceValue")
-                .bind(request.targetValue()).to("targetValue")
-                .bind(relationshipName).to("relationshipName")
-                .fetch()
-                .one()
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Could not create relationship. Check that both entities exist and their identifiers are correct."
-                ));
-
-        return Map.of(
-                "message", "Relationship created successfully",
-                "relationship", result
+    private int findDefinitionIndex(
+            List<SchemaRequest.RelationshipDefinition> definitions,
+            String relationshipName
+    ) {
+        for (int i = 0; i < definitions.size(); i++) {
+            if (definitions.get(i).name().equals(relationshipName)) {
+                return i;
+            }
+        }
+        throw new IllegalArgumentException(
+                "Relationship definition not found: " + relationshipName
         );
+    }
+
+    public static String definitionId(String sourceEntity, String relationshipName) {
+        return sourceEntity + "." + relationshipName;
     }
 }

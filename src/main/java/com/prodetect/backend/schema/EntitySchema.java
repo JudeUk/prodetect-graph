@@ -15,7 +15,7 @@ public class EntitySchema {
     private String name;
     private String label;
 
-    // JSON strings keep configurable field/relationship definitions
+    // JSON strings keep configurable fields and relationship definitions
     // together in a single Neo4j node.
     private String fieldsJson;
     private String relationshipsJson;
@@ -64,6 +64,10 @@ public class EntitySchema {
 
     public String getRelationshipsJson() {
         return relationshipsJson;
+    }
+
+    public void setRelationshipsJson(String relationshipsJson) {
+        this.relationshipsJson = relationshipsJson;
     }
 
     public Instant getCreatedAt() {

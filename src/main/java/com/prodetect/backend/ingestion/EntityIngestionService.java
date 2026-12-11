@@ -1,24 +1,29 @@
 package com.prodetect.backend.ingestion;
 
 import tools.jackson.core.type.TypeReference;
-// import com.fasterxml.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-// import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prodetect.backend.schema.EntitySchema;
 import com.prodetect.backend.schema.EntitySchemaRepository;
+import com.prodetect.backend.schema.RelationshipDefinitionValidator;
 import com.prodetect.backend.schema.SchemaRequest;
 import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 @Service
 public class EntityIngestionService {
 
     private final EntitySchemaRepository schemaRepository;
+    private final RelationshipDefinitionValidator relationshipValidator;
     private final Neo4jClient neo4jClient;
     private final ObjectMapper objectMapper;
 
@@ -35,10 +40,12 @@ public class EntityIngestionService {
 
     public EntityIngestionService(
             EntitySchemaRepository schemaRepository,
+            RelationshipDefinitionValidator relationshipValidator,
             Neo4jClient neo4jClient,
             ObjectMapper objectMapper
     ) {
         this.schemaRepository = schemaRepository;
+        this.relationshipValidator = relationshipValidator;
         this.neo4jClient = neo4jClient;
         this.objectMapper = objectMapper;
     }
@@ -49,33 +56,16 @@ public class EntityIngestionService {
             String entityType,
             Map<String, Object> payload
     ) {
-
-        System.out.println("========== INGEST DEBUG ==========");
-        System.out.println("Institution ID: [" + institutionId + "]");
-        System.out.println("Entity Type: [" + entityType + "]");
-        System.out.println("Entity Type Valid: " +
-            SAFE_NAME.matcher(entityType).matches());
-        System.out.println("==================================");
-
-
         // 1. Validate entity type
         if (!SAFE_NAME.matcher(entityType).matches()) {
             throw new IllegalArgumentException("Invalid entity type.");
         }
 
-        // 2. Retrieve institution-specific schema
-        // EntitySchema schema = schemaRepository
-        //         .findByInstitutionIdAndName(institutionId, entityType)
-        //         .orElseThrow(() -> new EntitySchemaRepository.SchemaNotFoundException(
-        //                 "No schema found for entity: " + entityType
-        //         ));
         EntitySchema schema = schemaRepository
-        .findByInstitutionIdAndName(institutionId, entityType)
-        .orElseThrow(() ->
-                new IllegalArgumentException(
+                .findByInstitutionIdAndName(institutionId, entityType)
+                .orElseThrow(() -> new IllegalArgumentException(
                         "No schema found for entity: " + entityType
-                )
-        );
+                ));
 
         // 3. Read configured fields
         List<SchemaRequest.FieldDefinition> fields;
@@ -86,7 +76,7 @@ public class EntityIngestionService {
                     new TypeReference<List<SchemaRequest.FieldDefinition>>() {}
             );
         } catch (Exception e) {
-            throw new IllegalStateException("Could not read entity schema.");
+            throw new IllegalStateException("Could not read entity schema.", e);
         }
 
         // 4. Find the unique identifier field
@@ -115,6 +105,14 @@ public class EntityIngestionService {
         }
 
         String entityId = identifierValue.toString();
+        List<ResolvedRelationship> relationships =
+                resolveRelationships(
+                        institutionId,
+                        entityType,
+                        fields,
+                        properties,
+                        schema
+                );
 
         // 6. Add platform-managed properties
         properties.put("institutionId", institutionId);
@@ -138,14 +136,25 @@ public class EntityIngestionService {
                 """;
 
         Map<String, Object> result = neo4jClient.query(cypher)
-                .bind(institutionId).to("institutionId")
-                .bind(entityType).to("entityType")
-                .bind(entityId).to("entityId")
-                .bind(properties).to("properties")
+                .bindAll(Map.of(
+                        "institutionId", institutionId,
+                        "entityType", entityType,
+                        "entityId", entityId,
+                        "properties", properties
+                ))
                 .fetch()
                 .one()
                 .orElseThrow(() ->
                         new IllegalStateException("Could not save entity."));
+
+        for (ResolvedRelationship relationship : relationships) {
+            updateConfiguredRelationship(
+                    institutionId,
+                    entityType,
+                    entityId,
+                    relationship
+            );
+        }
 
         return Map.of(
                 "message", "Entity ingested successfully",
@@ -153,6 +162,195 @@ public class EntityIngestionService {
                 "entity", result
         );
     }
+
+    private List<ResolvedRelationship> resolveRelationships(
+            String institutionId,
+            String sourceEntity,
+            List<SchemaRequest.FieldDefinition> sourceFields,
+            Map<String, Object> properties,
+            EntitySchema sourceSchema
+    ) {
+        List<SchemaRequest.RelationshipDefinition> definitions;
+
+        try {
+            String relationshipsJson = sourceSchema.getRelationshipsJson();
+            definitions = relationshipsJson == null
+                    ? List.of()
+                    : objectMapper.readValue(
+                            relationshipsJson,
+                            new TypeReference<List<SchemaRequest.RelationshipDefinition>>() {}
+                    );
+            definitions = definitions.stream()
+                    .map(definition -> definition.sourceEntity() == null
+                            ? new SchemaRequest.RelationshipDefinition(
+                                    sourceEntity,
+                                    definition.name(),
+                                    definition.targetEntity(),
+                                    definition.sourceField(),
+                                    definition.targetField()
+                            )
+                            : definition)
+                    .toList();
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "Could not read relationship definitions.",
+                    e
+            );
+        }
+
+        List<ResolvedRelationship> resolved = new ArrayList<>();
+        for (SchemaRequest.RelationshipDefinition definition : definitions) {
+            relationshipValidator.validate(
+                    institutionId,
+                    sourceEntity,
+                    sourceFields,
+                    definition
+            );
+            SchemaRequest.FieldDefinition sourceField = sourceFields.stream()
+                    .filter(field -> field.name().equals(definition.sourceField()))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Relationship source field is not defined: "
+                                    + definition.sourceField()
+                    ));
+
+            Object value = properties.get(definition.sourceField());
+            boolean missingValue =
+                    value == null || value instanceof String text && text.isBlank();
+            if (missingValue && sourceField.required()) {
+                throw new IllegalArgumentException(
+                        "Required relationship field missing: "
+                                + definition.sourceField()
+                );
+            }
+
+            String targetEntityId = missingValue
+                    ? null
+                    : resolveTargetEntityId(institutionId, definition, value);
+            resolved.add(new ResolvedRelationship(
+                    definition.name(),
+                    definition.targetEntity(),
+                    EntityRelationshipService.definitionId(
+                            definition.sourceEntity(),
+                            definition.name()
+                    ),
+                    targetEntityId
+            ));
+        }
+
+        return resolved;
+    }
+
+    private String resolveTargetEntityId(
+            String institutionId,
+            SchemaRequest.RelationshipDefinition relationship,
+            Object value
+    ) {
+        String cypher = """
+                MATCH (target:Entity {
+                    institutionId: $institutionId,
+                    entityType: $targetEntity
+                })
+                WHERE target[$targetField] = $targetValue
+                RETURN target.entityId AS targetId
+                """;
+
+        List<Map<String, Object>> targets = neo4jClient.query(cypher)
+                .bindAll(Map.of(
+                        "institutionId", institutionId,
+                        "targetEntity", relationship.targetEntity(),
+                        "targetField", relationship.targetField(),
+                        "targetValue", value
+                ))
+                .fetch()
+                .all()
+                .stream()
+                .toList();
+
+        if (targets.size() != 1 || targets.get(0).get("targetId") == null) {
+            throw new IllegalArgumentException(
+                    "Relationship target not found or is not unique: "
+                            + relationship.targetEntity() + "."
+                            + relationship.targetField()
+            );
+        }
+
+        return targets.get(0).get("targetId").toString();
+    }
+
+    private void updateConfiguredRelationship(
+            String institutionId,
+            String sourceEntity,
+            String sourceEntityId,
+            ResolvedRelationship relationship
+    ) {
+        String cypher = """
+                MATCH (source:Entity {
+                    institutionId: $institutionId,
+                    entityType: $sourceEntity,
+                    entityId: $sourceEntityId
+                })
+                OPTIONAL MATCH (target:Entity {
+                    institutionId: $institutionId,
+                    entityType: $targetEntity,
+                    entityId: $targetEntityId
+                })
+                WITH source, target, $targetEntityId AS targetEntityId
+                WHERE targetEntityId IS NULL OR target IS NOT NULL
+                WITH source, target
+                OPTIONAL MATCH (source)-[old:RELATED_TO {
+                    institutionId: $institutionId,
+                    relationshipKind: 'CONFIGURED',
+                    relationshipDefinitionId: $definitionId
+                }]->()
+                WITH source, collect(old) AS oldRelationships
+                FOREACH (oldRelationship IN oldRelationships |
+                    DELETE oldRelationship
+                )
+                WITH source, target
+                FOREACH (_ IN CASE WHEN target IS NULL THEN [] ELSE [1] END |
+                    MERGE (source)-[r:RELATED_TO {
+                        institutionId: $institutionId,
+                        relationshipType: $relationshipType,
+                        relationshipKind: 'CONFIGURED',
+                        relationshipDefinitionId: $definitionId
+                    }]->(target)
+
+                    ON CREATE SET r.createdAt = datetime()
+                    SET r.updatedAt = datetime()
+                )
+
+                RETURN
+                    source.entityId AS sourceId,
+                    target.entityId AS targetId,
+                    $relationshipType AS relationshipType
+                """;
+
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("institutionId", institutionId);
+        parameters.put("sourceEntity", sourceEntity);
+        parameters.put("sourceEntityId", sourceEntityId);
+        parameters.put("targetEntity", relationship.targetEntity());
+        parameters.put("targetEntityId", relationship.targetEntityId());
+        parameters.put("relationshipType", relationship.name());
+        parameters.put("definitionId", relationship.definitionId());
+
+        neo4jClient.query(cypher)
+                .bindAll(parameters)
+                .fetch()
+                .one()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Could not update configured relationship: "
+                                + relationship.name()
+                ));
+    }
+
+    private record ResolvedRelationship(
+            String name,
+            String targetEntity,
+            String definitionId,
+            String targetEntityId
+    ) {}
 
     private Map<String, Object> validatePayload(
             List<SchemaRequest.FieldDefinition> fields,

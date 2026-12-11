@@ -7,7 +7,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/ingest")
-@CrossOrigin(origins = "http://localhost:4200")
 public class EntityIngestionController {
 
     private final EntityIngestionService ingestionService;

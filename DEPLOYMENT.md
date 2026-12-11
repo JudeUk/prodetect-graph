@@ -60,6 +60,8 @@ docker run --rm -p 8080:8080 -e PORT=8080 \
 
 For Render, create a **Web Service** with **Docker** as the runtime and set its root directory to `backend` (or the backend repository root if deploying this repository alone). Render supplies `PORT`; the application binds to it. Add `NEO4J_URI`, `NEO4J_USERNAME`, and `NEO4J_PASSWORD` as Render environment variables. Do not put credentials in the Dockerfile or commit them.
 
+The API allows local Angular development and Vercel origins matching `https://prodetect-graph-frontend*.vercel.app`. To use another frontend hostname, set `CORS_ALLOWED_ORIGIN_PATTERNS` in Render to a comma-separated list of exact origins or origin patterns.
+
 ## Production checks
 
 - Use HTTPS and a non-default Neo4j password.

@@ -9,7 +9,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/relationships")
-@CrossOrigin(origins = "http://localhost:4200")
 public class EntityRelationshipController {
 
     private final EntityRelationshipService relationshipService;

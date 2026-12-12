@@ -149,9 +149,14 @@ public class AlertService {
                 })
                 OPTIONAL MATCH (tx)-[:FROM_ENTITY]->(source:Entity)
                 OPTIONAL MATCH (tx)-[:TO_ENTITY]->(target:Entity)
+                OPTIONAL MATCH (tx)-[participation:PARTICIPATES_AS]->(participant:Entity)
                 RETURN properties(tx) AS transaction,
                        properties(source) AS sourceEntity,
-                       properties(target) AS targetEntity
+                       properties(target) AS targetEntity,
+                       collect({
+                           role: participation.role,
+                           entity: properties(participant)
+                       }) AS participatingEntities
                 """;
         Map<String, Object> context = neo4jClient.query(cypher)
                 .bindAll(Map.of(
@@ -165,6 +170,10 @@ public class AlertService {
                     result.put("transaction", row.get("transaction"));
                     result.put("sourceEntity", row.get("sourceEntity"));
                     result.put("targetEntity", row.get("targetEntity"));
+                    result.put(
+                            "participatingEntities",
+                            participantEntities(row.get("participatingEntities"))
+                    );
                     return result;
                 })
                 .orElseThrow(() -> new IllegalArgumentException(
@@ -352,6 +361,24 @@ public class AlertService {
                 .filter(Map.class::isInstance)
                 .map(item -> mapValue(item))
                 .toList();
+    }
+
+    private List<Map<String, Object>> participantEntities(Object value) {
+        if (!(value instanceof List<?> items)) {
+            return List.of();
+        }
+        List<Map<String, Object>> participants = new ArrayList<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> entry)
+                    || entry.get("role") == null
+                    || !(entry.get("entity") instanceof Map<?, ?> entity)) {
+                continue;
+            }
+            Map<String, Object> properties = mapValue(entity);
+            properties.put("role", entry.get("role"));
+            participants.add(properties);
+        }
+        return participants;
     }
 
     private String graphUrl(Map<String, Object> context) {

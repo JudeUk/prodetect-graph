@@ -7,5 +7,13 @@ import java.util.Map;
 
 public record RuleTestRequest(
         @NotBlank String flowName,
-        @NotEmpty Map<String, Object> transaction
-) {}
+        @NotEmpty Map<String, Object> transaction,
+        Map<String, Object> entities
+) {
+    public RuleTestRequest(
+            String flowName,
+            Map<String, Object> transaction
+    ) {
+        this(flowName, transaction, Map.of());
+    }
+}

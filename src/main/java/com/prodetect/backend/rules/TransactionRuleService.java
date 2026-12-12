@@ -28,8 +28,6 @@ public class TransactionRuleService {
             "LESS_THAN", "LESS_THAN_OR_EQUAL", "CONTAINS", "IN", "EXISTS",
             "NOT_EXISTS"
     );
-    private static final Set<String> ENTITY_ROLES =
-            Set.of("SOURCE", "TARGET", "RELATED");
     private static final Set<String> MATCH_MODES = Set.of("AND", "OR");
     private static final Set<String> SEVERITIES =
             Set.of("LOW", "MEDIUM", "HIGH", "CRITICAL");
@@ -220,9 +218,9 @@ public class TransactionRuleService {
             );
         }
         if (condition.entityRole() == null
-                || !ENTITY_ROLES.contains(normalize(condition.entityRole()))) {
+                || condition.entityRole().isBlank()) {
             throw new IllegalArgumentException(
-                    "ENTITY conditions require SOURCE, TARGET, or RELATED role."
+                    "ENTITY conditions require a configured entity role."
             );
         }
 
@@ -265,6 +263,49 @@ public class TransactionRuleService {
                         "Configured relationship not found for related entity condition."
                 );
             }
+        }
+        if (!Set.of("SOURCE", "TARGET", "RELATED").contains(role)
+                && !participantRoleExists(flows, role, condition.entityType())) {
+            throw new IllegalArgumentException(
+                    "Entity role is not configured in the selected transaction flow."
+            );
+        }
+    }
+
+    private boolean participantRoleExists(
+            List<TransactionFlowConfiguration> flows,
+            String role,
+            String entityType
+    ) {
+        for (TransactionFlowConfiguration flow : flows) {
+            for (TransactionFlowRequest.ParticipantDefinition participant :
+                    readParticipants(flow)) {
+                if (participant.role().equalsIgnoreCase(role)
+                        && participant.entityType().equals(entityType)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private List<TransactionFlowRequest.ParticipantDefinition> readParticipants(
+            TransactionFlowConfiguration flow
+    ) {
+        if (flow.getParticipantsJson() == null
+                || flow.getParticipantsJson().isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(
+                    flow.getParticipantsJson(),
+                    new TypeReference<List<TransactionFlowRequest.ParticipantDefinition>>() {}
+            );
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Could not read transaction flow participants.",
+                    exception
+            );
         }
     }
 

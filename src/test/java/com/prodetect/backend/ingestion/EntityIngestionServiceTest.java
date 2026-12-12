@@ -30,7 +30,8 @@ class EntityIngestionServiceTest {
     private static final String ACCOUNT_FIELDS = """
             [
               {"name":"accountNumber","label":"Account number","type":"STRING","required":true,"unique":true},
-              {"name":"customerId","label":"Customer ID","type":"STRING","required":true,"unique":false}
+              {"name":"customerId","label":"Customer ID","type":"STRING","required":true,"unique":false},
+              {"name":"status","label":"Status","type":"STRING","required":false,"unique":false}
             ]
             """;
     private static final String CUSTOMER_FIELDS = """
@@ -151,6 +152,28 @@ class EntityIngestionServiceTest {
         assertTrue(relationshipUpdateQuery.contains("DELETE oldRelationship"));
         assertEquals("Account.OWNS", bindings.get(5).get("definitionId"));
         assertEquals("customer-2", bindings.get(3).get("targetValue"));
+    }
+
+    @Test
+    void unifiedUpsertDoesNotOverwriteMissingOptionalProperties() {
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("accountNumber", "account-1");
+        properties.put("customerId", "customer-1");
+        properties.put("status", null);
+
+        service.upsertEntity(
+                "bank-1",
+                "Account",
+                "account-1",
+                properties
+        );
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> persisted =
+                (Map<String, Object>) bindings.get(0).get("properties");
+        assertEquals("account-1", persisted.get("accountNumber"));
+        assertEquals("customer-1", persisted.get("customerId"));
+        assertTrue(!persisted.containsKey("status"));
     }
 
     private Map<String, Object> accountPayload(String customerId) {

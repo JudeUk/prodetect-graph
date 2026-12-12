@@ -3,7 +3,6 @@ package com.prodetect.backend.transaction;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
 import java.util.List;
@@ -29,8 +28,10 @@ public record TransactionFlowRequest(
         @Valid
         FieldMappings mappings,
 
-        @NotEmpty
-        List<@Valid FieldDefinition> fields
+        @NotNull
+        List<@Valid FieldDefinition> fields,
+
+        List<@Valid ParticipantDefinition> participants
 
 ) {
 
@@ -55,7 +56,20 @@ public record TransactionFlowRequest(
             @NotBlank String label,
             @NotBlank String type,
             boolean required
+    ) {}
 
+    public record ParticipantDefinition(
+            @NotBlank String role,
+            @NotBlank String entityType,
+            boolean required,
+            @NotBlank String identifierMapping,
+            @NotNull List<@Valid ParticipantPropertyDefinition> properties,
+            @NotNull List<@NotBlank String> relationships
+    ) {}
+
+    public record ParticipantPropertyDefinition(
+            @NotBlank String name,
+            boolean required
     ) {}
 }
 

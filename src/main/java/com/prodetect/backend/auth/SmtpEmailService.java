@@ -2,6 +2,7 @@ package com.prodetect.backend.auth;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 
@@ -65,6 +66,12 @@ public class SmtpEmailService implements EmailService {
         message.setTo(recipient);
         message.setSubject(subject);
         message.setText(body);
-        mailSender.send(message);
+        try {
+            mailSender.send(message);
+        } catch (MailException failure) {
+            throw new IllegalStateException(
+                    "Email delivery failed (" + failure.getClass().getSimpleName() + ")."
+            );
+        }
     }
 }

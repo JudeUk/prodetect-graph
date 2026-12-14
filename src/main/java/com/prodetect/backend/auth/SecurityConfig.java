@@ -51,6 +51,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(
                                 "/api/auth/login",
+                                "/api/auth/activate-account",
                                 "/api/auth/invitations/accept",
                                 "/api/auth/password-reset/request",
                                 "/api/auth/password-reset/confirm"

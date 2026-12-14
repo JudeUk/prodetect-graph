@@ -35,7 +35,7 @@ public class AuthController {
         authService.logout(bearerToken(authorization));
     }
 
-    @PostMapping("/invitations/accept")
+    @PostMapping({"/activate-account", "/invitations/accept"})
     public AuthRequests.UserResponse acceptInvitation(
             @Valid @RequestBody AuthRequests.InvitationAcceptRequest request
     ) {

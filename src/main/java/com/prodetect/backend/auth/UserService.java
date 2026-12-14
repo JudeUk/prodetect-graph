@@ -111,7 +111,7 @@ public class UserService {
                     "User status must be ACTIVE or DEACTIVATED."
             );
         }
-        UserAccount user = repository.findById(userId)
+        UserAccount user = repository.lockById(userId)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "User not found."
                 ));
@@ -121,6 +121,11 @@ public class UserService {
         if ("PRODETECT_SUPER_ADMIN".equals(user.getRole())) {
             throw new IllegalArgumentException(
                     "Super Admin users cannot be managed here."
+            );
+        }
+        if ("ACTIVE".equals(status) && user.getPasswordHash() == null) {
+            throw new IllegalArgumentException(
+                    "An invited user must accept their invitation before activation."
             );
         }
         Instant now = Instant.now();

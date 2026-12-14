@@ -82,7 +82,7 @@ public class InstitutionService {
             String actorUserId
     ) {
         validateRequest(request);
-        Institution institution = get(institutionId);
+        Institution institution = lock(institutionId);
         String email = normalizeEmail(request.officialEmail());
         repository.findByOfficialEmail(email).ifPresent(existing -> {
             if (!existing.getId().equals(institutionId)) {
@@ -119,7 +119,7 @@ public class InstitutionService {
                     "Institution status must be ACTIVE, PENDING, or SUSPENDED."
             );
         }
-        Institution institution = get(institutionId);
+        Institution institution = lock(institutionId);
         institution.setStatus(normalized);
         institution.setUpdatedAt(Instant.now());
         Institution saved = repository.save(institution);
@@ -137,12 +137,18 @@ public class InstitutionService {
                             + "PAYMENT_SERVICE_PROVIDER, or OTHER."
             );
         }
+
         String status = request.status().trim().toUpperCase(Locale.ROOT);
         if (!STATUSES.contains(status)) {
             throw new IllegalArgumentException(
                     "Institution status must be ACTIVE, PENDING, or SUSPENDED."
             );
         }
+    }
+
+    private Institution lock(String institutionId) {
+        return repository.lockById(institutionId)
+                .orElseThrow(() -> new IllegalArgumentException("Institution not found."));
     }
 
     private String normalizeEmail(String email) {

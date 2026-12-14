@@ -1,6 +1,7 @@
 
 package com.prodetect.backend.transaction;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -32,6 +33,7 @@ public class TransactionFlowInvestigationController {
             @RequestParam(defaultValue = "100")
             int limit
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return service.trace(
                 institutionId,
                 entityType,

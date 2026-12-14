@@ -31,6 +31,25 @@ export NEO4J_PASSWORD="<secure-password>"
 
 Set the password in your deployment environment or secret manager; do not commit it. The default values in [application.properties](src/main/resources/application.properties) are for local development only.
 
+Set these application variables in Render:
+
+```bash
+export PRODETECT_BOOTSTRAP_SUPER_ADMIN_EMAIL="super-admin@example.com"
+export PRODETECT_BOOTSTRAP_SUPER_ADMIN_PASSWORD="<secure-bootstrap-password>"
+export INVITATION_BASE_URL="https://frontend.example.com/activate"
+export PASSWORD_RESET_BASE_URL="https://frontend.example.com/reset-password"
+export SMTP_HOST="smtp.example.com"
+export SMTP_PORT="587"
+export SMTP_USERNAME="<smtp-user>"
+export SMTP_PASSWORD="<smtp-password>"
+export SMTP_AUTH="true"
+export SMTP_STARTTLS="true"
+export EMAIL_FROM="no-reply@example.com"
+export CORS_ALLOWED_ORIGIN_PATTERNS="https://frontend.example.com"
+```
+
+The bootstrap account is created only when both bootstrap email and password are set. Invitations and password resets require SMTP host/from-address configuration; delivery failures are returned as errors.
+
 ## 3. Build and run
 
 ```bash

@@ -1,5 +1,6 @@
 package com.prodetect.backend.ingestion;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import com.prodetect.backend.schema.SchemaRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -24,6 +25,7 @@ public class EntityRelationshipController {
             @PathVariable String institutionId,
             @PathVariable String sourceEntity
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return relationshipService.listDefinitions(institutionId, sourceEntity);
     }
 
@@ -34,6 +36,7 @@ public class EntityRelationshipController {
             @PathVariable String sourceEntity,
             @Valid @RequestBody SchemaRequest.RelationshipDefinition definition
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return relationshipService.createDefinition(
                 institutionId,
                 sourceEntity,
@@ -48,6 +51,7 @@ public class EntityRelationshipController {
             @PathVariable String relationshipName,
             @Valid @RequestBody SchemaRequest.RelationshipDefinition definition
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return relationshipService.updateDefinition(
                 institutionId,
                 sourceEntity,
@@ -63,6 +67,7 @@ public class EntityRelationshipController {
             @PathVariable String sourceEntity,
             @PathVariable String relationshipName
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         relationshipService.deleteDefinition(
                 institutionId,
                 sourceEntity,

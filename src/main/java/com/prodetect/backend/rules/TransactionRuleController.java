@@ -1,5 +1,6 @@
 package com.prodetect.backend.rules;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -28,11 +29,13 @@ public class TransactionRuleController {
             @PathVariable String institutionId,
             @Valid @RequestBody TransactionRuleRequest request
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return ruleService.create(institutionId, request);
     }
 
     @GetMapping("/{institutionId}")
     public List<TransactionRule> list(@PathVariable String institutionId) {
+        InstitutionAccess.requireInstitution(institutionId);
         return ruleService.list(institutionId);
     }
 
@@ -41,6 +44,7 @@ public class TransactionRuleController {
             @PathVariable String institutionId,
             @PathVariable String ruleId
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return ruleService.get(institutionId, ruleId);
     }
 
@@ -50,6 +54,7 @@ public class TransactionRuleController {
             @PathVariable String ruleId,
             @Valid @RequestBody TransactionRuleRequest request
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return ruleService.update(institutionId, ruleId, request);
     }
 
@@ -59,6 +64,7 @@ public class TransactionRuleController {
             @PathVariable String ruleId,
             @RequestBody RuleEnabledRequest request
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return ruleService.setEnabled(institutionId, ruleId, request.enabled());
     }
 
@@ -68,6 +74,7 @@ public class TransactionRuleController {
             @PathVariable String institutionId,
             @PathVariable String ruleId
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         ruleService.delete(institutionId, ruleId);
     }
 
@@ -77,6 +84,7 @@ public class TransactionRuleController {
             @PathVariable String ruleId,
             @Valid @RequestBody RuleTestRequest request
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return evaluationService.testRule(institutionId, ruleId, request);
     }
 }

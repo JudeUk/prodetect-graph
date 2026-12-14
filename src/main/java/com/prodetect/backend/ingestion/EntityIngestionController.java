@@ -1,5 +1,6 @@
 package com.prodetect.backend.ingestion;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
@@ -24,6 +25,7 @@ public class EntityIngestionController {
             @PathVariable String entityType,
             @RequestBody Map<String, Object> payload
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return ingestionService.ingest(
                 institutionId,
                 entityType,

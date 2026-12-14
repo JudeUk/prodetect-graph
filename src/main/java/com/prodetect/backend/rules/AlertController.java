@@ -1,5 +1,6 @@
 package com.prodetect.backend.rules;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -29,6 +30,7 @@ public class AlertController {
             @RequestParam(defaultValue = "100") int limit,
             @RequestParam(defaultValue = "0") int offset
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return alertService.list(
                 institutionId,
                 status,
@@ -47,6 +49,7 @@ public class AlertController {
             @PathVariable String institutionId,
             @PathVariable String alertId
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return alertService.get(institutionId, alertId);
     }
 
@@ -55,6 +58,7 @@ public class AlertController {
             @PathVariable String institutionId,
             @PathVariable String alertId
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return alertService.investigationContext(institutionId, alertId);
     }
 
@@ -64,6 +68,7 @@ public class AlertController {
             @PathVariable String alertId,
             @Valid @RequestBody AlertStatusRequest request
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return alertService.updateStatus(
                 institutionId,
                 alertId,

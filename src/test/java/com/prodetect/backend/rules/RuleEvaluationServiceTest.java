@@ -34,6 +34,7 @@ class RuleEvaluationServiceTest {
     private Neo4jClient neo4jClient;
     private AlertService alertService;
     private RuleEvaluationService service;
+    private TransactionFlowConfiguration flow;
 
     @BeforeEach
     void setUp() {
@@ -66,7 +67,7 @@ class RuleEvaluationServiceTest {
         when(ruleRepository.findByInstitutionIdAndId("bank-1", "rule-1"))
                 .thenReturn(Optional.of(rule));
 
-        TransactionFlowConfiguration flow = new TransactionFlowConfiguration();
+        flow = new TransactionFlowConfiguration();
         flow.setInstitutionId("bank-1");
         flow.setName("transfers");
         flow.setSourceEntityType("Customer");
@@ -208,6 +209,47 @@ class RuleEvaluationServiceTest {
         assertEquals(true, result.get("matched"));
         Map<?, ?> evidence = (Map<?, ?>) ((List<?>) result.get("evidence")).getFirst();
         assertEquals("related-merchant", evidence.get("entityId"));
+    }
+
+    @Test
+    void testRuleEvaluatesConfiguredAdditionalParticipantRole() {
+        flow.setParticipantsJson("""
+                [
+                  {"role":"source","entityType":"Customer","required":true,"identifierMapping":"customerId","properties":[],"relationships":[]},
+                  {"role":"destination","entityType":"Merchant","required":true,"identifierMapping":"merchantId","properties":[],"relationships":[]},
+                  {"role":"device","entityType":"Device","required":true,"identifierMapping":"deviceId","properties":[],"relationships":[]}
+                ]
+                """);
+        rule.setConditionsJson("""
+                [{"dataSource":"ENTITY","field":"riskScore","operator":"GREATER_THAN","value":8,"entityType":"Device","entityRole":"DEVICE"}]
+                """);
+
+        Map<String, Object> result = service.testRule(
+                "bank-1",
+                "rule-1",
+                new RuleTestRequest(
+                        "transfers",
+                        Map.of(
+                                "txId", "sample-device",
+                                "from", "customer-1",
+                                "to", "merchant-1",
+                                "amount", 25,
+                                "currency", "USD",
+                                "date", "2026-12-10T00:00:00Z"
+                        ),
+                        Map.of(
+                                "device", Map.of(
+                                        "entityType", "Device",
+                                        "entityId", "device-1",
+                                        "properties", Map.of("riskScore", 9)
+                                )
+                        )
+                )
+        );
+
+        assertEquals(true, result.get("matched"));
+        Map<?, ?> evidence = (Map<?, ?>) ((List<?>) result.get("evidence")).getFirst();
+        assertEquals("device-1", evidence.get("entityId"));
     }
 
     @Test

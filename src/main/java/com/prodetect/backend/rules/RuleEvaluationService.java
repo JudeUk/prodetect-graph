@@ -63,8 +63,10 @@ public class RuleEvaluationService {
         Map<String, Object> transaction = mapValue(context.get("transaction"));
         Map<String, Object> source = mapValue(context.get("source"));
         Map<String, Object> target = mapValue(context.get("target"));
+        Map<String, Map<String, Object>> participantEntities =
+                readParticipantEntities(context.get("participants"));
         return evaluateRules(institutionId, flowName, transactionId,
-                transaction, source, target, true);
+                transaction, source, target, participantEntities, true);
     }
 
     @Transactional(readOnly = true)
@@ -104,6 +106,14 @@ public class RuleEvaluationService {
                 flow.getTargetEntityType(),
                 String.valueOf(transaction.get("targetEntityId"))
         );
+        Map<String, Map<String, Object>> participantEntities =
+                testParticipantEntities(
+                        institutionId,
+                        flow,
+                        request.entities(),
+                        source,
+                        target
+                );
 
         RuleMatch match = evaluateRule(
                 rule,
@@ -111,7 +121,8 @@ public class RuleEvaluationService {
                 String.valueOf(transaction.get("transactionId")),
                 transaction,
                 source,
-                target
+                target,
+                participantEntities
         );
         return Map.of(
                 "ruleId", rule.getId(),
@@ -129,6 +140,7 @@ public class RuleEvaluationService {
             Map<String, Object> transaction,
             Map<String, Object> source,
             Map<String, Object> target,
+            Map<String, Map<String, Object>> participantEntities,
             boolean createAlerts
     ) {
         List<Map<String, Object>> generated = new ArrayList<>();
@@ -144,7 +156,8 @@ public class RuleEvaluationService {
                     transactionId,
                     transaction,
                     source,
-                    target
+                    target,
+                    participantEntities
             );
             if (match.matched() && createAlerts) {
                 generated.add(alertService.createIfAbsent(
@@ -165,7 +178,8 @@ public class RuleEvaluationService {
             String transactionId,
             Map<String, Object> transaction,
             Map<String, Object> source,
-            Map<String, Object> target
+            Map<String, Object> target,
+            Map<String, Map<String, Object>> participantEntities
     ) {
         List<RuleCondition> conditions = ruleService.readConditions(rule);
         List<Map<String, Object>> evidence = new ArrayList<>();
@@ -177,7 +191,8 @@ public class RuleEvaluationService {
                     rule.getInstitutionId(),
                     condition,
                     source,
-                    target
+                    target,
+                    participantEntities
             );
             boolean conditionMatched = false;
             for (EntityCandidate candidate : candidates) {
@@ -239,7 +254,8 @@ public class RuleEvaluationService {
             String institutionId,
             RuleCondition condition,
             Map<String, Object> source,
-            Map<String, Object> target
+            Map<String, Object> target,
+            Map<String, Map<String, Object>> participantEntities
     ) {
         if (condition.dataSource().equalsIgnoreCase("TRANSACTION")) {
             return List.of(new EntityCandidate(null, null, Map.of()));
@@ -251,6 +267,18 @@ public class RuleEvaluationService {
         }
         if (role.equals("TARGET")) {
             return candidateIfType(target, condition.entityType());
+        }
+        if (!role.equals("RELATED")) {
+            Map<String, Object> participant = participantEntities.entrySet()
+                    .stream()
+                    .filter(entry -> entry.getKey().equalsIgnoreCase(role))
+                    .map(Map.Entry::getValue)
+                    .findFirst()
+                    .orElse(null);
+            if (participant == null) {
+                return List.of();
+            }
+            return candidateIfType(participant, condition.entityType());
         }
         return findRelatedCandidates(
                 institutionId,
@@ -343,9 +371,14 @@ public class RuleEvaluationService {
                 })
                 MATCH (tx)-[:FROM_ENTITY]->(source:Entity)
                 MATCH (tx)-[:TO_ENTITY]->(target:Entity)
+                OPTIONAL MATCH (tx)-[participation:PARTICIPATES_AS]->(participant:Entity)
                 RETURN properties(tx) AS transaction,
                        properties(source) AS source,
-                       properties(target) AS target
+                       properties(target) AS target,
+                       collect({
+                           role: participation.role,
+                           entity: properties(participant)
+                       }) AS participants
                 """;
         return neo4jClient.query(cypher)
                 .bindAll(Map.of(
@@ -358,6 +391,89 @@ public class RuleEvaluationService {
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Transaction for rule evaluation was not found."
                 ));
+    }
+
+    private Map<String, Map<String, Object>> readParticipantEntities(
+            Object value
+    ) {
+        if (!(value instanceof List<?> items)) {
+            return Map.of();
+        }
+        Map<String, Map<String, Object>> participants = new HashMap<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> entry)
+                    || entry.get("role") == null
+                    || !(entry.get("entity") instanceof Map<?, ?> entity)) {
+                continue;
+            }
+            Map<String, Object> properties = mapValue(entity);
+            participants.put(String.valueOf(entry.get("role")), properties);
+        }
+        return participants;
+    }
+
+    private Map<String, Map<String, Object>> testParticipantEntities(
+            String institutionId,
+            TransactionFlowConfiguration flow,
+            Map<String, Object> entities,
+            Map<String, Object> source,
+            Map<String, Object> target
+    ) {
+        Map<String, Map<String, Object>> result = new HashMap<>();
+        result.put("source", source);
+        result.put("destination", target);
+        Map<String, Object> suppliedEntities =
+                entities == null ? Map.of() : entities;
+
+        List<TransactionFlowRequest.ParticipantDefinition> participants =
+                readParticipants(flow);
+        for (TransactionFlowRequest.ParticipantDefinition participant :
+                participants) {
+            if (participant.role().equals("source")
+                    || participant.role().equals("destination")) {
+                continue;
+            }
+            Object supplied = suppliedEntities.get(participant.role());
+            if (supplied instanceof Map<?, ?> entityRequest) {
+                Map<String, Object> entity = mapValue(entityRequest.get("properties"));
+                entity.put("entityType", entityRequest.get("entityType"));
+                entity.put("entityId", entityRequest.get("entityId"));
+                result.put(participant.role(), entity);
+            } else {
+                String entityId = String.valueOf(
+                        suppliedEntities.get(participant.role())
+                );
+                result.put(
+                        participant.role(),
+                        findEntity(
+                                institutionId,
+                                participant.entityType(),
+                                entityId
+                        )
+                );
+            }
+        }
+        return result;
+    }
+
+    private List<TransactionFlowRequest.ParticipantDefinition> readParticipants(
+            TransactionFlowConfiguration flow
+    ) {
+        if (flow.getParticipantsJson() == null
+                || flow.getParticipantsJson().isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(
+                    flow.getParticipantsJson(),
+                    new TypeReference<List<TransactionFlowRequest.ParticipantDefinition>>() {}
+            );
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Could not read transaction flow participants.",
+                    exception
+            );
+        }
     }
 
     private Map<String, Object> findEntity(

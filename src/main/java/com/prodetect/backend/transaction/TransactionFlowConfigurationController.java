@@ -1,6 +1,7 @@
 
 package com.prodetect.backend.transaction;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import jakarta.validation.Valid;
 
 import org.springframework.http.HttpStatus;
@@ -25,6 +26,7 @@ public class TransactionFlowConfigurationController {
     public TransactionFlowConfiguration create(
             @Valid @RequestBody TransactionFlowRequest request
     ) {
+        InstitutionAccess.requireInstitution(request.institutionId());
         return service.create(request);
     }
 
@@ -32,6 +34,7 @@ public class TransactionFlowConfigurationController {
     public List<TransactionFlowConfiguration> getAll(
             @PathVariable String institutionId
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return service.getAll(institutionId);
     }
 
@@ -40,6 +43,7 @@ public class TransactionFlowConfigurationController {
             @PathVariable String institutionId,
             @PathVariable String name
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return service.getByName(institutionId, name);
     }
 }

@@ -1,6 +1,7 @@
 
 package com.prodetect.backend.graph;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.web.bind.annotation.*;
 
@@ -22,7 +23,7 @@ public class GraphController {
             @PathVariable String entityType,
             @PathVariable String entityId,
             @RequestParam(defaultValue = "2") int depth) {
-
+        InstitutionAccess.requireInstitution(institutionId);
         return retrieveGraph(institutionId, entityType, entityId, depth);
     }
 
@@ -32,7 +33,7 @@ public class GraphController {
             @PathVariable String entityType,
             @PathVariable String entityId,
             @RequestParam(defaultValue = "1") int depth) {
-
+        InstitutionAccess.requireInstitution(institutionId);
         return retrieveGraph(institutionId, entityType, entityId, depth);
     }
 

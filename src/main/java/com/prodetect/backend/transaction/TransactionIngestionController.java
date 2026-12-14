@@ -1,6 +1,7 @@
 
 package com.prodetect.backend.transaction;
 
+import com.prodetect.backend.auth.InstitutionAccess;
 import jakarta.validation.constraints.NotBlank;
 
 import org.springframework.http.HttpStatus;
@@ -28,6 +29,7 @@ public class TransactionIngestionController {
             @PathVariable @NotBlank String flowName,
             @RequestBody Map<String, Object> payload
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return service.ingest(institutionId, flowName, payload);
     }
 
@@ -67,6 +69,7 @@ public class TransactionIngestionController {
             @RequestParam(defaultValue = "100")
             int limit
     ) {
+        InstitutionAccess.requireInstitution(institutionId);
         return service.getEntityTransactions(
                 institutionId,
                 entityType,

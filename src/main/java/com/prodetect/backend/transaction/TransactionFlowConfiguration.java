@@ -19,6 +19,7 @@ public class TransactionFlowConfiguration {
 
     private String mappingsJson;
     private String fieldsJson;
+    private String participantsJson;
 
     private String createdAt;
     private String updatedAt;
@@ -87,6 +88,14 @@ public class TransactionFlowConfiguration {
 
     public void setFieldsJson(String fieldsJson) {
         this.fieldsJson = fieldsJson;
+    }
+
+    public String getParticipantsJson() {
+        return participantsJson;
+    }
+
+    public void setParticipantsJson(String participantsJson) {
+        this.participantsJson = participantsJson;
     }
 
     public String getCreatedAt() {

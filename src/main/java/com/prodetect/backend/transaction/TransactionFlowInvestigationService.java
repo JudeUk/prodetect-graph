@@ -91,6 +91,8 @@ public class TransactionFlowInvestigationService {
 
                 Map<String, Object> target =
                         mapValue(result.get("target"));
+                List<Map<String, Object>> participatingEntities =
+                        participantEntities(result.get("participatingEntities"));
 
                 String transactionId =
                         String.valueOf(transaction.get("transactionId"));
@@ -126,6 +128,7 @@ public class TransactionFlowInvestigationService {
                 flow.put("currency", transaction.get("currency"));
                 flow.put("transactionDate",
                         transaction.get("transactionDate"));
+                flow.put("participatingEntities", participatingEntities);
 
                 flows.putIfAbsent(transactionId, flow);
 
@@ -220,6 +223,7 @@ public class TransactionFlowInvestigationService {
                 })-[:FROM_ENTITY]->(source:Entity)
 
                 MATCH (tx)-[:TO_ENTITY]->(target:Entity)
+                OPTIONAL MATCH (tx)-[participation:PARTICIPATES_AS]->(participant:Entity)
 
                 WHERE
                     (
@@ -240,7 +244,11 @@ public class TransactionFlowInvestigationService {
                 RETURN DISTINCT
                     properties(tx) AS transaction,
                     properties(source) AS source,
-                    properties(target) AS target
+                    properties(target) AS target,
+                    collect({
+                        role: participation.role,
+                        entity: properties(participant)
+                    }) AS participatingEntities
 
                 ORDER BY transaction.transactionDate ASC
 
@@ -282,6 +290,24 @@ public class TransactionFlowInvestigationService {
         reference.put("entityId", entityId);
 
         return reference;
+    }
+
+    private List<Map<String, Object>> participantEntities(Object value) {
+        if (!(value instanceof List<?> items)) {
+            return List.of();
+        }
+        List<Map<String, Object>> participants = new ArrayList<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> entry)
+                    || entry.get("role") == null
+                    || !(entry.get("entity") instanceof Map<?, ?> entity)) {
+                continue;
+            }
+            Map<String, Object> properties = mapValue(entity);
+            properties.put("role", entry.get("role"));
+            participants.add(properties);
+        }
+        return participants;
     }
 
     private String entityKey(String entityType, String entityId) {

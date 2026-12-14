@@ -92,7 +92,7 @@ public class EntityIngestionService {
         }
         
         // 5. Validate payload and prepare Neo4j properties
-        Map<String, Object> properties = validatePayload(fields, payload);
+        Map<String, Object> properties = validatePayload(fields, payload, true);
 
         SchemaRequest.FieldDefinition identifier = identifiers.get(0);
 
@@ -111,7 +111,8 @@ public class EntityIngestionService {
                         entityType,
                         fields,
                         properties,
-                        schema
+                        schema,
+                        null
                 );
 
         // 6. Add platform-managed properties
@@ -119,7 +120,96 @@ public class EntityIngestionService {
         properties.put("entityType", entityType);
         properties.put("entityId", entityId);
 
-        // 7. Create or update the Neo4j node
+        saveEntity(institutionId, entityType, entityId, properties);
+
+        for (ResolvedRelationship relationship : relationships) {
+            updateConfiguredRelationship(
+                    institutionId,
+                    entityType,
+                    entityId,
+                    relationship
+            );
+        }
+
+        return Map.of(
+                "message", "Entity ingested successfully",
+                "institutionId", institutionId,
+                "entity", Map.of(
+                        "entityId", entityId,
+                        "entityType", entityType
+                )
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> upsertEntity(
+            String institutionId,
+            String entityType,
+            String entityId,
+            Map<String, Object> payload
+    ) {
+        if (!SAFE_NAME.matcher(entityType).matches()) {
+            throw new IllegalArgumentException("Invalid entity type.");
+        }
+        if (entityId == null || entityId.isBlank()) {
+            throw new IllegalArgumentException("Entity ID cannot be empty.");
+        }
+
+        EntitySchema schema = schemaRepository
+                .findByInstitutionIdAndName(institutionId, entityType)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "No schema found for entity: " + entityType
+                ));
+        List<SchemaRequest.FieldDefinition> fields = readFields(schema);
+        Map<String, Object> properties =
+                validatePayload(fields, payload, false);
+
+        return saveEntity(institutionId, entityType, entityId, properties);
+    }
+
+    @Transactional
+    public void establishConfiguredRelationships(
+            String institutionId,
+            String entityType,
+            String entityId,
+            Map<String, Object> payload,
+            List<String> relationshipNames
+    ) {
+        EntitySchema schema = schemaRepository
+                .findByInstitutionIdAndName(institutionId, entityType)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "No schema found for entity: " + entityType
+                ));
+        List<SchemaRequest.FieldDefinition> fields = readFields(schema);
+        List<ResolvedRelationship> relationships = resolveRelationships(
+                institutionId,
+                entityType,
+                fields,
+                payload,
+                schema,
+                relationshipNames
+        );
+        for (ResolvedRelationship relationship : relationships) {
+            updateConfiguredRelationship(
+                    institutionId,
+                    entityType,
+                    entityId,
+                    relationship
+            );
+        }
+    }
+
+    private Map<String, Object> saveEntity(
+            String institutionId,
+            String entityType,
+            String entityId,
+            Map<String, Object> properties
+    ) {
+        Map<String, Object> managedProperties = new HashMap<>(properties);
+        managedProperties.put("institutionId", institutionId);
+        managedProperties.put("entityType", entityType);
+        managedProperties.put("entityId", entityId);
+
         String cypher = """
                 MERGE (n:Entity {
                     institutionId: $institutionId,
@@ -140,27 +230,14 @@ public class EntityIngestionService {
                         "institutionId", institutionId,
                         "entityType", entityType,
                         "entityId", entityId,
-                        "properties", properties
+                        "properties", managedProperties
                 ))
                 .fetch()
                 .one()
                 .orElseThrow(() ->
                         new IllegalStateException("Could not save entity."));
 
-        for (ResolvedRelationship relationship : relationships) {
-            updateConfiguredRelationship(
-                    institutionId,
-                    entityType,
-                    entityId,
-                    relationship
-            );
-        }
-
-        return Map.of(
-                "message", "Entity ingested successfully",
-                "institutionId", institutionId,
-                "entity", result
-        );
+        return result;
     }
 
     private List<ResolvedRelationship> resolveRelationships(
@@ -168,7 +245,8 @@ public class EntityIngestionService {
             String sourceEntity,
             List<SchemaRequest.FieldDefinition> sourceFields,
             Map<String, Object> properties,
-            EntitySchema sourceSchema
+            EntitySchema sourceSchema,
+            List<String> relationshipNames
     ) {
         List<SchemaRequest.RelationshipDefinition> definitions;
 
@@ -198,8 +276,14 @@ public class EntityIngestionService {
             );
         }
 
+        Set<String> selected = relationshipNames == null
+                ? null
+                : new HashSet<>(relationshipNames);
         List<ResolvedRelationship> resolved = new ArrayList<>();
         for (SchemaRequest.RelationshipDefinition definition : definitions) {
+            if (selected != null && !selected.contains(definition.name())) {
+                continue;
+            }
             relationshipValidator.validate(
                     institutionId,
                     sourceEntity,
@@ -354,7 +438,8 @@ public class EntityIngestionService {
 
     private Map<String, Object> validatePayload(
             List<SchemaRequest.FieldDefinition> fields,
-            Map<String, Object> payload
+            Map<String, Object> payload,
+            boolean requireUnique
     ) {
 
         Map<String, Object> validated = new HashMap<>();
@@ -379,7 +464,7 @@ public class EntityIngestionService {
             Object value = payload.get(field.name());
 
             if (value == null) {
-                if (field.required() || field.unique()) {
+                if (field.required() || requireUnique && field.unique()) {
                     throw new IllegalArgumentException(
                             "Required field missing: " + field.name()
                     );
@@ -404,6 +489,17 @@ public class EntityIngestionService {
         }
 
         return validated;
+    }
+
+    private List<SchemaRequest.FieldDefinition> readFields(EntitySchema schema) {
+        try {
+            return objectMapper.readValue(
+                    schema.getFieldsJson(),
+                    new TypeReference<List<SchemaRequest.FieldDefinition>>() {}
+            );
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not read entity schema.", e);
+        }
     }
 
     private Object validateType(

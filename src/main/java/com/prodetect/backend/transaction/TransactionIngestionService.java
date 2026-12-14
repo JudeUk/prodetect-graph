@@ -3,7 +3,9 @@ package com.prodetect.backend.transaction;
 
 import com.prodetect.backend.schema.EntitySchema;
 import com.prodetect.backend.schema.EntitySchemaRepository;
+import com.prodetect.backend.schema.SchemaRequest;
 import com.prodetect.backend.rules.RuleEvaluationService;
+import com.prodetect.backend.ingestion.EntityIngestionService;
 
 import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.stereotype.Service;
@@ -14,8 +16,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -53,19 +57,22 @@ public class TransactionIngestionService {
     private final Neo4jClient neo4jClient;
     private final ObjectMapper objectMapper;
     private final RuleEvaluationService ruleEvaluationService;
+    private final EntityIngestionService entityIngestionService;
 
     public TransactionIngestionService(
             TransactionFlowConfigurationRepository flowRepository,
             EntitySchemaRepository entitySchemaRepository,
             Neo4jClient neo4jClient,
             ObjectMapper objectMapper,
-            RuleEvaluationService ruleEvaluationService
+            RuleEvaluationService ruleEvaluationService,
+            EntityIngestionService entityIngestionService
     ) {
         this.flowRepository = flowRepository;
         this.entitySchemaRepository = entitySchemaRepository;
         this.neo4jClient = neo4jClient;
         this.objectMapper = objectMapper;
         this.ruleEvaluationService = ruleEvaluationService;
+        this.entityIngestionService = entityIngestionService;
     }
 
     @Transactional
@@ -92,30 +99,48 @@ public class TransactionIngestionService {
         List<TransactionFlowRequest.FieldDefinition> fields =
                 readFields(flow.getFieldsJson());
 
-        validatePayloadKeys(payload, mappings, fields);
+        List<TransactionFlowRequest.ParticipantDefinition> participants =
+                readParticipants(flow);
+
+        validateRootPayload(payload);
+
+        Map<String, Object> transactionPayload =
+                mapValue(payload.get("transaction"));
+        Map<String, Object> entitiesPayload =
+                mapValue(payload.get("entities"));
+
+        validatePayloadKeys(transactionPayload, mappings, fields);
 
         String transactionId = requiredString(
-                payload, mappings.transactionId()
-        );
-
-        String sourceEntityId = requiredString(
-                payload, mappings.sourceEntityId()
-        );
-
-        String targetEntityId = requiredString(
-                payload, mappings.targetEntityId()
+                transactionPayload, mappings.transactionId()
         );
 
         String currency = requiredString(
-                payload, mappings.currency()
+                transactionPayload, mappings.currency()
         );
 
         BigDecimal amount = requiredAmount(
-                payload, mappings.amount()
+                transactionPayload, mappings.amount()
         );
 
         Instant transactionDate = requiredDate(
-                payload, mappings.transactionDate()
+                transactionPayload, mappings.transactionDate()
+        );
+
+        List<ParticipantReference> participantReferences =
+                validateAndUpsertEntities(
+                        institutionId,
+                        participants,
+                        entitiesPayload
+                );
+
+        ParticipantReference source = findParticipant(
+                participantReferences,
+                "source"
+        );
+        ParticipantReference destination = findParticipant(
+                participantReferences,
+                "destination"
         );
 
         Map<String, Object> properties = new HashMap<>();
@@ -125,35 +150,36 @@ public class TransactionIngestionService {
         properties.put("flowName", flowName);
 
         properties.put("sourceEntityType", flow.getSourceEntityType());
-        properties.put("sourceEntityId", sourceEntityId);
+        properties.put("sourceEntityId", source.entityId());
 
         properties.put("targetEntityType", flow.getTargetEntityType());
-        properties.put("targetEntityId", targetEntityId);
+        properties.put("targetEntityId", destination.entityId());
 
         properties.put("amount", amount);
         properties.put("currency", currency);
         properties.put("transactionDate", transactionDate.toString());
 
         addOptionalProperty(
-                properties, "status", payload, mappings.status()
+                properties, "status", transactionPayload, mappings.status()
         );
 
         addOptionalProperty(
-                properties, "channel", payload, mappings.channel()
+                properties, "channel", transactionPayload, mappings.channel()
         );
 
         addOptionalProperty(
-                properties, "reference", payload, mappings.reference()
+                properties, "reference", transactionPayload, mappings.reference()
         );
 
-        addCustomProperties(properties, payload, fields);
+        addCustomProperties(properties, transactionPayload, fields);
 
         Map<String, Object> saved = saveTransaction(
                 institutionId,
                 flow,
                 transactionId,
-                sourceEntityId,
-                targetEntityId,
+                source.entityId(),
+                destination.entityId(),
+                participantReferences,
                 properties,
                 transactionDate
         );
@@ -168,12 +194,218 @@ public class TransactionIngestionService {
         return response;
     }
 
+    private void validateRootPayload(Map<String, Object> payload) {
+        if (!payload.keySet().equals(Set.of("transaction", "entities"))) {
+            throw new IllegalArgumentException(
+                    "Transaction payload must contain transaction and entities."
+            );
+        }
+    }
+
+    private List<ParticipantReference> validateAndUpsertEntities(
+            String institutionId,
+            List<TransactionFlowRequest.ParticipantDefinition> participants,
+            Map<String, Object> entitiesPayload
+    ) {
+        Set<String> configuredRoles = new HashSet<>();
+        for (TransactionFlowRequest.ParticipantDefinition participant :
+                participants) {
+            configuredRoles.add(participant.role());
+        }
+        for (String role : entitiesPayload.keySet()) {
+            if (!configuredRoles.contains(role)) {
+                throw new IllegalArgumentException(
+                        "Unconfigured participant role: " + role
+                );
+            }
+        }
+
+        List<ParticipantReference> references = new ArrayList<>();
+        for (TransactionFlowRequest.ParticipantDefinition participant :
+                participants) {
+            Object supplied = entitiesPayload.get(participant.role());
+            if (supplied == null) {
+                if (participant.required()) {
+                    throw new IllegalArgumentException(
+                            "Required participant is missing: "
+                                    + participant.role()
+                    );
+                }
+                continue;
+            }
+
+            Map<String, Object> entityRequest = mapValue(supplied);
+            validateEntityRequestKeys(entityRequest);
+            String entityType = requiredString(entityRequest, "entityType");
+            if (!participant.entityType().equals(entityType)) {
+                throw new IllegalArgumentException(
+                        "Invalid entity type for participant "
+                                + participant.role() + ": " + entityType
+                );
+            }
+            String entityId = requiredString(entityRequest, "entityId");
+            Map<String, Object> properties =
+                    entityRequest.containsKey("properties")
+                            ? mapValue(entityRequest.get("properties"))
+                            : Map.of();
+
+            validateParticipantProperties(
+                    institutionId,
+                    participant,
+                    properties
+            );
+
+            references.add(new ParticipantReference(
+                    participant.role(),
+                    entityType,
+                    entityId,
+                    properties,
+                    participant.relationships()
+            ));
+        }
+
+        for (ParticipantReference reference : references) {
+            entityIngestionService.upsertEntity(
+                    institutionId,
+                    reference.entityType(),
+                    reference.entityId(),
+                    reference.properties()
+            );
+        }
+        for (ParticipantReference reference : references) {
+            entityIngestionService.establishConfiguredRelationships(
+                    institutionId,
+                    reference.entityType(),
+                    reference.entityId(),
+                    reference.properties(),
+                    reference.relationshipNames()
+            );
+        }
+        return references;
+    }
+
+    private void validateEntityRequestKeys(Map<String, Object> entityRequest) {
+        for (String key : entityRequest.keySet()) {
+            if (!Set.of("entityType", "entityId", "properties").contains(key)) {
+                throw new IllegalArgumentException(
+                        "Unconfigured entity field: " + key
+                );
+            }
+        }
+        if (!entityRequest.containsKey("entityType")
+                || !entityRequest.containsKey("entityId")) {
+            throw new IllegalArgumentException(
+                    "Participant entityType and entityId are required."
+            );
+        }
+    }
+
+    private void validateParticipantProperties(
+            String institutionId,
+            TransactionFlowRequest.ParticipantDefinition participant,
+            Map<String, Object> properties
+    ) {
+        EntitySchema schema = entitySchemaRepository
+                .findByInstitutionIdAndName(
+                        institutionId,
+                        participant.entityType()
+                )
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Participant entity schema not found: "
+                                + participant.entityType()
+                ));
+        List<SchemaRequest.FieldDefinition> fields = readEntityFields(schema);
+        Map<String, SchemaRequest.FieldDefinition> schemaFields =
+                new HashMap<>();
+        for (SchemaRequest.FieldDefinition field : fields) {
+            schemaFields.put(field.name(), field);
+        }
+        for (String fieldName : properties.keySet()) {
+            if (!schemaFields.containsKey(fieldName)) {
+                throw new IllegalArgumentException(
+                        "Participant property is not defined in schema: "
+                                + participant.entityType() + "." + fieldName
+                );
+            }
+        }
+        for (SchemaRequest.FieldDefinition field : fields) {
+            Object value = properties.get(field.name());
+            if (field.required() && isMissing(value)) {
+                throw new IllegalArgumentException(
+                        "Required participant property is missing: "
+                                + participant.role() + "." + field.name()
+                );
+            }
+            if (!isMissing(value)) {
+                validateEntityFieldType(
+                        participant.role(),
+                        field,
+                        value
+                );
+            }
+        }
+        for (TransactionFlowRequest.ParticipantPropertyDefinition property :
+                participant.properties()) {
+            if (property.required()
+                    && isMissing(properties.get(property.name()))) {
+                throw new IllegalArgumentException(
+                        "Required participant property is missing: "
+                                + participant.role() + "." + property.name()
+                );
+            }
+        }
+    }
+
+        private void validateEntityFieldType(
+                String role,
+                SchemaRequest.FieldDefinition field,
+                Object value
+        ) {
+            boolean valid = switch (field.type().toUpperCase(Locale.ROOT)) {
+                case "STRING" -> value instanceof String;
+                case "NUMBER" -> value instanceof Number;
+                case "BOOLEAN" -> value instanceof Boolean;
+                case "DATE" -> {
+                    if (!(value instanceof String date)) {
+                        yield false;
+                    }
+                    try {
+                        LocalDate.parse(date);
+                        yield true;
+                    } catch (Exception exception) {
+                        yield false;
+                    }
+                }
+                default -> false;
+            };
+            if (!valid) {
+                throw new IllegalArgumentException(
+                        "Invalid value for participant property: "
+                                + role + "." + field.name()
+                                + ". Expected type: " + field.type()
+                );
+            }
+        }
+
+    private ParticipantReference findParticipant(
+            List<ParticipantReference> references,
+            String role
+    ) {
+        return references.stream()
+                .filter(reference -> reference.role().equals(role))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Required participant is missing: " + role
+                ));
+    }
+
     private Map<String, Object> saveTransaction(
             String institutionId,
             TransactionFlowConfiguration flow,
             String transactionId,
             String sourceEntityId,
             String targetEntityId,
+            List<ParticipantReference> participants,
             Map<String, Object> properties,
             Instant transactionDate
     ) {
@@ -186,6 +418,13 @@ public class TransactionIngestionService {
         parameters.put("targetEntityType", flow.getTargetEntityType());
         parameters.put("targetEntityId", targetEntityId);
         parameters.put("transactionId", transactionId);
+        parameters.put("participants", participants.stream()
+                .map(participant -> Map.of(
+                        "role", participant.role(),
+                        "entityType", participant.entityType(),
+                        "entityId", participant.entityId()
+                ))
+                .toList());
 
         Map<String, Object> neo4jProperties = new HashMap<>(properties);
 
@@ -230,6 +469,18 @@ public class TransactionIngestionService {
 
                 CREATE (tx)-[:FROM_ENTITY]->(source)
                 CREATE (tx)-[:TO_ENTITY]->(target)
+
+                WITH tx, source, target
+                UNWIND $participants AS participant
+                MATCH (participantEntity:Entity {
+                    institutionId: $institutionId,
+                    entityType: participant.entityType,
+                    entityId: participant.entityId
+                })
+                MERGE (tx)-[:PARTICIPATES_AS {
+                    institutionId: $institutionId,
+                    role: participant.role
+                }]->(participantEntity)
 
                 RETURN
                     properties(tx) AS transaction,
@@ -308,8 +559,6 @@ public class TransactionIngestionService {
         Set<String> allowed = new HashSet<>();
 
         allowed.add(mappings.transactionId());
-        allowed.add(mappings.sourceEntityId());
-        allowed.add(mappings.targetEntityId());
         allowed.add(mappings.amount());
         allowed.add(mappings.currency());
         allowed.add(mappings.transactionDate());
@@ -552,6 +801,79 @@ public class TransactionIngestionService {
             );
         }
     }
+
+        private List<TransactionFlowRequest.ParticipantDefinition> readParticipants(
+                TransactionFlowConfiguration flow
+        ) {
+            if (flow.getParticipantsJson() == null
+                    || flow.getParticipantsJson().isBlank()) {
+                return List.of(
+                        new TransactionFlowRequest.ParticipantDefinition(
+                                "source",
+                                flow.getSourceEntityType(),
+                                true,
+                                "",
+                                List.of(),
+                                List.of()
+                        ),
+                        new TransactionFlowRequest.ParticipantDefinition(
+                                "destination",
+                                flow.getTargetEntityType(),
+                                true,
+                                "",
+                                List.of(),
+                                List.of()
+                        )
+                );
+            }
+            try {
+                return objectMapper.readValue(
+                        flow.getParticipantsJson(),
+                        new TypeReference<List<TransactionFlowRequest.ParticipantDefinition>>() {}
+                );
+            } catch (Exception exception) {
+                throw new IllegalStateException(
+                        "Could not read transaction flow participants.",
+                        exception
+                );
+            }
+        }
+
+        private List<SchemaRequest.FieldDefinition> readEntityFields(
+                EntitySchema schema
+        ) {
+            try {
+                return objectMapper.readValue(
+                        schema.getFieldsJson(),
+                        new TypeReference<List<SchemaRequest.FieldDefinition>>() {}
+                );
+            } catch (Exception exception) {
+                throw new IllegalStateException(
+                        "Could not read entity schema fields.",
+                        exception
+                );
+            }
+        }
+
+        private Map<String, Object> mapValue(Object value) {
+            if (value instanceof Map<?, ?> map) {
+                Map<String, Object> result = new HashMap<>();
+                map.forEach((key, entry) ->
+                        result.put(String.valueOf(key), entry));
+                return result;
+            }
+            throw new IllegalArgumentException(
+                    "Expected an object in transaction payload."
+            );
+        }
+
+        private record ParticipantReference(
+                String role,
+                String entityType,
+                String entityId,
+                Map<String, Object> properties,
+                List<String> relationshipNames
+        ) {}
 
 
 

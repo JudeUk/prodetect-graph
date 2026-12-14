@@ -1,5 +1,6 @@
 package com.prodetect.backend.rules;
 
+import com.prodetect.backend.schema.EntitySchema;
 import com.prodetect.backend.schema.EntitySchemaRepository;
 import com.prodetect.backend.schema.SchemaRequest;
 import com.prodetect.backend.transaction.TransactionFlowConfiguration;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,6 +27,7 @@ class TransactionRuleServiceTest {
     private TransactionFlowConfigurationRepository flowRepository;
     private EntitySchemaRepository entitySchemaRepository;
     private TransactionRuleService service;
+    private TransactionFlowConfiguration flow;
 
     @BeforeEach
     void setUp() {
@@ -32,7 +35,7 @@ class TransactionRuleServiceTest {
         flowRepository = mock(TransactionFlowConfigurationRepository.class);
         entitySchemaRepository = mock(EntitySchemaRepository.class);
 
-        TransactionFlowConfiguration flow = new TransactionFlowConfiguration();
+        flow = new TransactionFlowConfiguration();
         flow.setInstitutionId("bank-1");
         flow.setName("transfers");
         flow.setSourceEntityType("Customer");
@@ -68,6 +71,45 @@ class TransactionRuleServiceTest {
         assertEquals("HIGH", result.getSeverity());
         assertEquals(true, result.isEnabled());
         assertEquals(1, service.readConditions(result).size());
+    }
+
+    @Test
+    void createsRuleAgainstConfiguredAdditionalParticipant() {
+        flow.setParticipantsJson("""
+                [
+                  {"role":"source","entityType":"Customer","required":true,"identifierMapping":"customerId","properties":[],"relationships":[]},
+                  {"role":"destination","entityType":"Merchant","required":true,"identifierMapping":"merchantId","properties":[],"relationships":[]},
+                  {"role":"device","entityType":"Device","required":true,"identifierMapping":"deviceId","properties":[],"relationships":[]}
+                ]
+                """);
+        when(entitySchemaRepository.findByInstitutionIdAndName(
+                "bank-1", "Device"
+        )).thenReturn(Optional.of(new EntitySchema(
+                "Device",
+                "bank-1",
+                "Device",
+                "Device",
+                "[{\"name\":\"riskScore\",\"label\":\"Risk score\",\"type\":\"NUMBER\",\"required\":false,\"unique\":false}]",
+                "[]",
+                Instant.now()
+        )));
+
+        TransactionRule result = service.create("bank-1", request(
+                "transfers",
+                new RuleCondition(
+                        "ENTITY",
+                        "riskScore",
+                        "GREATER_THAN",
+                        8,
+                        "Device",
+                        "DEVICE",
+                        null
+                )
+        ));
+
+        assertEquals("bank-1", result.getInstitutionId());
+        assertEquals("DEVICE",
+                service.readConditions(result).getFirst().entityRole());
     }
 
     @Test

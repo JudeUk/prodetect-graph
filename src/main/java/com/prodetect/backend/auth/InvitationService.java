@@ -6,9 +6,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLEncoder;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -16,6 +19,7 @@ public class InvitationService {
 
     private final InvitationTokenRepository tokenRepository;
     private final UserAccountRepository userRepository;
+    private final InstitutionRepository institutionRepository;
     private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
@@ -25,21 +29,35 @@ public class InvitationService {
     public InvitationService(
             InvitationTokenRepository tokenRepository,
             UserAccountRepository userRepository,
+            InstitutionRepository institutionRepository,
             EmailService emailService,
             PasswordEncoder passwordEncoder,
             AuditService auditService,
-            @Value("${app.invitation-base-url}") String invitationBaseUrl,
+            @Value("${app.base-url}") String invitationBaseUrl,
             @Value("${app.invitation.expiration-minutes:1440}") long expirationMinutes
     ) {
         this.tokenRepository = tokenRepository;
         this.userRepository = userRepository;
+        this.institutionRepository = institutionRepository;
         this.emailService = emailService;
         this.passwordEncoder = passwordEncoder;
         this.auditService = auditService;
-        this.invitationBaseUrl = invitationBaseUrl;
+        URI base = URI.create(invitationBaseUrl);
+        boolean localHttp = "http".equalsIgnoreCase(base.getScheme())
+                && ("localhost".equalsIgnoreCase(base.getHost())
+                    || "127.0.0.1".equals(base.getHost()));
+        if (base.getHost() == null || base.getUserInfo() != null
+                || base.getQuery() != null || base.getFragment() != null
+                || !("https".equalsIgnoreCase(base.getScheme()) || localHttp)) {
+            throw new IllegalArgumentException(
+                    "APP_BASE_URL must be an HTTPS URL (HTTP is allowed for localhost).");
+        }
+        if (expirationMinutes <= 0) {
+            throw new IllegalArgumentException("Invitation expiration must be positive.");
+        }
+        this.invitationBaseUrl = invitationBaseUrl.replaceAll("/+$", "");
         this.expirationMinutes = expirationMinutes;
     }
-
     @Transactional
     public void createInvitation(UserAccount user, String actorUserId) {
         Instant now = Instant.now();
@@ -62,7 +80,7 @@ public class InvitationService {
         token.setCreatedAt(now);
         tokenRepository.save(token);
 
-        String link = invitationBaseUrl + "?token="
+        String link = invitationBaseUrl + "/activate-account?token="
                 + URLEncoder.encode(rawToken, StandardCharsets.UTF_8);
         emailService.sendInvitation(
                 user.getEmail(),
@@ -75,19 +93,28 @@ public class InvitationService {
 
     @Transactional
     public UserAccount accept(String rawToken, String password) {
-        InvitationToken token = tokenRepository.findByTokenHash(
+        if (rawToken == null || rawToken.isBlank()) {
+            throw new IllegalArgumentException("Invitation token is invalid.");
+        }
+        if (password == null || password.isBlank() || password.length() < 12
+                || password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new IllegalArgumentException(
+                    "Password must contain at least 12 characters and at most 72 UTF-8 bytes.");
+        }
+        InvitationToken token = tokenRepository.lockByTokenHash(
                         SecurityHash.sha256(rawToken))
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Invitation token is invalid."
                 ));
         if (token.getUsedAt() != null
                 || token.getRevokedAt() != null
-                || token.getExpiresAt().isBefore(Instant.now())) {
+                || token.getExpiresAt() == null
+                || !token.getExpiresAt().isAfter(Instant.now())) {
             throw new IllegalArgumentException(
                     "Invitation token is expired, revoked, or already used."
             );
         }
-        UserAccount user = userRepository.findById(token.getUserId())
+        UserAccount user = userRepository.lockById(token.getUserId())
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Invitation user not found."
                 ));
@@ -95,6 +122,24 @@ public class InvitationService {
             throw new IllegalArgumentException(
                     "User is no longer awaiting invitation acceptance."
             );
+        }
+        if (!Objects.equals(token.getInstitutionId(), user.getInstitutionId())
+                || user.getRole() == null
+                || !Set.of("PRODETECT_SUPER_ADMIN", "INSTITUTION_ADMIN", "ANALYST")
+                        .contains(user.getRole())) {
+            throw new IllegalArgumentException("Invitation account is invalid.");
+        }
+        if (!"PRODETECT_SUPER_ADMIN".equals(user.getRole())) {
+            if (user.getInstitutionId() == null) {
+                throw new IllegalArgumentException("Invitation account is invalid.");
+            }
+            Institution institution = institutionRepository.lockById(user.getInstitutionId())
+                    .orElseThrow(() -> new IllegalArgumentException("Institution not found."));
+            if (!"ACTIVE".equals(institution.getStatus())) {
+                throw new IllegalArgumentException("Institution is not active.");
+            }
+        } else if (user.getInstitutionId() != null) {
+            throw new IllegalArgumentException("Invitation account is invalid.");
         }
         Instant now = Instant.now();
         user.setPasswordHash(passwordEncoder.encode(password));

@@ -3,66 +3,38 @@ package com.prodetect.backend.auth;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.stereotype.Component;
-
-import java.time.Instant;
-import java.util.UUID;
 
 @Component
 public class BootstrapService implements ApplicationRunner {
 
-    private final UserAccountRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
+    private final Neo4jClient neo4jClient;
+    private final SuperAdminBootstrap bootstrap;
+    private final boolean enabled;
     private final String email;
-    private final String password;
-    private final String firstName;
-    private final String lastName;
 
     public BootstrapService(
-            UserAccountRepository userRepository,
-            PasswordEncoder passwordEncoder,
-            @Value("${PRODETECT_BOOTSTRAP_SUPER_ADMIN_EMAIL:}") String email,
-            @Value("${PRODETECT_BOOTSTRAP_SUPER_ADMIN_PASSWORD:}") String password,
-            @Value("${PRODETECT_BOOTSTRAP_SUPER_ADMIN_FIRST_NAME:ProDetect}") String firstName,
-            @Value("${PRODETECT_BOOTSTRAP_SUPER_ADMIN_LAST_NAME:Admin}") String lastName
+            Neo4jClient neo4jClient,
+            SuperAdminBootstrap bootstrap,
+            @Value("${SUPER_ADMIN_BOOTSTRAP_ENABLED:false}") boolean enabled,
+            @Value("${SUPER_ADMIN_EMAIL:}") String email
     ) {
-        this.userRepository = userRepository;
-        this.passwordEncoder = passwordEncoder;
+        this.neo4jClient = neo4jClient;
+        this.bootstrap = bootstrap;
+        this.enabled = enabled;
         this.email = email;
-        this.password = password;
-        this.firstName = firstName;
-        this.lastName = lastName;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        boolean hasEmail = !email.isBlank();
-        boolean hasPassword = !password.isBlank();
-        if (hasEmail != hasPassword) {
-            throw new IllegalStateException(
-                    "Bootstrap super admin email and password must be set together."
-            );
-        }
-        if (!hasEmail) {
+        if (!enabled) {
             return;
         }
-        String normalizedEmail = email.trim().toLowerCase();
-        if (userRepository.findByEmail(normalizedEmail).isPresent()) {
-            return;
-        }
-        Instant now = Instant.now();
-        UserAccount user = new UserAccount();
-        user.setId(UUID.randomUUID().toString());
-        user.setFirstName(firstName.trim());
-        user.setLastName(lastName.trim());
-        user.setEmail(normalizedEmail);
-        user.setRole("PRODETECT_SUPER_ADMIN");
-        user.setStatus("ACTIVE");
-        user.setPasswordHash(passwordEncoder.encode(password));
-        user.setActivatedAt(now);
-        user.setCreatedAt(now);
-        user.setUpdatedAt(now);
-        userRepository.save(user);
+        neo4jClient.query("""
+                CREATE CONSTRAINT prodetect_bootstrap_lock IF NOT EXISTS
+                FOR (lock:BootstrapLock) REQUIRE lock.name IS UNIQUE
+                """).run();
+        bootstrap.initialize(email);
     }
 }

@@ -34,9 +34,9 @@ Set the password in your deployment environment or secret manager; do not commit
 Set these application variables in Render:
 
 ```bash
-export PRODETECT_BOOTSTRAP_SUPER_ADMIN_EMAIL="super-admin@example.com"
-export PRODETECT_BOOTSTRAP_SUPER_ADMIN_PASSWORD="<secure-bootstrap-password>"
-export INVITATION_BASE_URL="https://frontend.example.com/activate"
+export SUPER_ADMIN_BOOTSTRAP_ENABLED="true"
+export SUPER_ADMIN_EMAIL="<initial-super-admin-email>"
+export APP_BASE_URL="https://frontend.example.com"
 export PASSWORD_RESET_BASE_URL="https://frontend.example.com/reset-password"
 export SMTP_HOST="smtp.example.com"
 export SMTP_PORT="587"
@@ -48,7 +48,20 @@ export EMAIL_FROM="no-reply@example.com"
 export CORS_ALLOWED_ORIGIN_PATTERNS="https://frontend.example.com"
 ```
 
-The bootstrap account is created only when both bootstrap email and password are set. Invitations and password resets require SMTP host/from-address configuration; delivery failures are returned as errors.
+Bootstrap is disabled by default. When enabled, it creates an invited Super Admin only if no Super Admin exists; no password is configured on the server. It sends a single-use link to `{APP_BASE_URL}/activate-account?token=...`. `APP_BASE_URL` must be HTTPS, except for localhost development. Replace the former `INVITATION_BASE_URL` and `PRODETECT_BOOTSTRAP_SUPER_ADMIN_*` settings with the settings above. Set `INVITATION_EXPIRATION_MINUTES` if the default of 1440 minutes is unsuitable.
+
+The Neo4j account requires permission to create the `prodetect_bootstrap_lock` uniqueness constraint when bootstrap is enabled, and to read and write `BootstrapLock` nodes. Review existing constraints and duplicate lock nodes before enabling this in an existing database. Failure to create the constraint stops startup; do not bypass it for multi-instance deployments.
+
+Invitations and password resets require SMTP host and from-address configuration. Configure provider credentials through Render secrets, not source control. Bootstrap delivery failure aborts startup and rolls back its database transaction, so the next start can retry. Email delivery and the database commit are not atomic: an email could be delivered even if the subsequent commit fails, and that link would not work. A production-grade transactional outbox is needed for reliable delivery.
+
+### Test activation
+
+1. Configure Neo4j and a test SMTP provider, set `SUPER_ADMIN_BOOTSTRAP_ENABLED=true`, `SUPER_ADMIN_EMAIL` and `APP_BASE_URL`, and start the backend. Check the recipient mailbox for the link; never share its token in logs or tickets.
+2. The frontend submits `POST /api/auth/activate-account` with JSON `{"token":"<token-from-link>","password":"<chosen-password>"}`. Passwords must contain at least 12 characters and no more than 72 UTF-8 bytes. The old `/api/auth/invitations/accept` endpoint remains an alias.
+3. Log in using `POST /api/auth/login` with the email and chosen password. Retry the activation token: it must be rejected. Restart with bootstrap enabled and verify no new invitation is created, then disable bootstrap.
+4. As Super Admin, create an institution and invite its first admin through `POST /api/institutions/{institutionId}/admins`. As that admin, invite an admin or analyst with `POST /api/users/invitations`. Each recipient uses the same activation link and endpoint. Their institution must be active.
+
+Unit tests do not verify actual SMTP delivery, concurrent Neo4j bootstrap/token consumption, or complete tenant isolation. Verify those in a dedicated integration environment before production.
 
 ## 3. Build and run
 

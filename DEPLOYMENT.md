@@ -31,28 +31,37 @@ export NEO4J_PASSWORD="<secure-password>"
 
 Set the password in your deployment environment or secret manager; do not commit it. The default values in [application.properties](src/main/resources/application.properties) are for local development only.
 
-Set these application variables in Render:
+Set these application variables in Render (enter values without `export`):
 
-```bash
-export SUPER_ADMIN_BOOTSTRAP_ENABLED="true"
-export SUPER_ADMIN_EMAIL="<initial-super-admin-email>"
-export APP_BASE_URL="https://frontend.example.com"
-export PASSWORD_RESET_BASE_URL="https://frontend.example.com/reset-password"
-export SMTP_HOST="smtp.example.com"
-export SMTP_PORT="587"
-export SMTP_USERNAME="<smtp-user>"
-export SMTP_PASSWORD="<smtp-password>"
-export SMTP_AUTH="true"
-export SMTP_STARTTLS="true"
-export EMAIL_FROM="no-reply@example.com"
-export CORS_ALLOWED_ORIGIN_PATTERNS="https://frontend.example.com"
-```
+| Variable | Value |
+|---|---|
+| `SMTP_HOST` | `smtp.hostinger.com` |
+| `SMTP_PORT` | `465` |
+| `SMTP_USERNAME` | `info@prodetect.live` |
+| `SMTP_PASSWORD` | The password for the Hostinger mailbox |
+| `SMTP_AUTH` | `true` |
+| `SMTP_STARTTLS` | `false` |
+| `EMAIL_FROM` | `info@prodetect.live` |
+
+This backend uses implicit SSL/TLS for SMTP (`mail.smtp.ssl.enable=true`) and disables STARTTLS, as required for Hostinger port 465. Do not set STARTTLS to `true` while using this port. Keep the mailbox password in Render's environment/secrets settings; never commit it.
+
+Other application settings:
+
+| Variable | Value |
+|---|---|
+| `SUPER_ADMIN_BOOTSTRAP_ENABLED` | `true` only during initial setup; otherwise `false` |
+| `SUPER_ADMIN_EMAIL` | Email address for the initial Super Admin |
+| `APP_BASE_URL` | Frontend origin, for example `https://prodetect.live` |
+| `PASSWORD_RESET_BASE_URL` | Password-reset frontend URL, for example `https://prodetect.live/reset-password` |
+| `CORS_ALLOWED_ORIGIN_PATTERNS` | Trusted frontend origin(s), for example `https://prodetect.live` |
 
 Bootstrap is disabled by default. When enabled, it creates an invited Super Admin only if no Super Admin exists; no password is configured on the server. It sends a single-use link to `{APP_BASE_URL}/activate-account?token=...`. `APP_BASE_URL` must be HTTPS, except for localhost development. Replace the former `INVITATION_BASE_URL` and `PRODETECT_BOOTSTRAP_SUPER_ADMIN_*` settings with the settings above. Set `INVITATION_EXPIRATION_MINUTES` if the default of 1440 minutes is unsuitable.
 
 The Neo4j account requires permission to create the `prodetect_bootstrap_lock` uniqueness constraint when bootstrap is enabled, and to read and write `BootstrapLock` nodes. Review existing constraints and duplicate lock nodes before enabling this in an existing database. Failure to create the constraint stops startup; do not bypass it for multi-instance deployments.
 
-Invitations and password resets require SMTP host and from-address configuration. Configure provider credentials through Render secrets, not source control. Bootstrap delivery failure aborts startup and rolls back its database transaction, so the next start can retry. Email delivery and the database commit are not atomic: an email could be delivered even if the subsequent commit fails, and that link would not work. A production-grade transactional outbox is needed for reliable delivery.
+Both invitation creation (`InvitationService`) and password-reset requests (`PasswordResetService`) invoke the shared `EmailService`; the existing `SmtpEmailService` sends both email types through Spring Boot's configured `JavaMailSender`. The sender address is taken from `EMAIL_FROM`. Missing SMTP host/sender configuration and send failures are logged without logging recipient addresses, credentials, email contents, or tokens; the request/bootstrap fails rather than reporting delivery success.
+
+Bootstrap delivery failure aborts startup and rolls back its database transaction, so the next start can retry. Email delivery and the database commit are not atomic: an email could be delivered even if the subsequent commit fails, and that link would not work. A production-grade transactional outbox is needed for reliable delivery.
 
 ### Test activation
 

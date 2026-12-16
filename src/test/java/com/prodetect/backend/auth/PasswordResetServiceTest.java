@@ -11,8 +11,48 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
 
 class PasswordResetServiceTest {
+
+    @Test
+    void requestSendsResetEmailForActiveUser() {
+        UserAccountRepository users = mock(UserAccountRepository.class);
+        PasswordResetTokenRepository tokens = mock(PasswordResetTokenRepository.class);
+        EmailService email = mock(EmailService.class);
+        UserAccount user = new UserAccount();
+        user.setId("user-1");
+        user.setEmail("admin@example.test");
+        user.setFirstName("Admin");
+        user.setStatus("ACTIVE");
+        user.setInstitutionId("bank-1");
+        when(users.findByEmail("admin@example.test")).thenReturn(Optional.of(user));
+
+        PasswordResetService service = new PasswordResetService(
+                tokens,
+                users,
+                email,
+                mock(PasswordEncoder.class),
+                mock(AuditService.class),
+                "https://prodetect.live/reset-password",
+                30
+        );
+        service.request("admin@example.test");
+
+        var link = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(email).sendPasswordReset(
+                org.mockito.ArgumentMatchers.eq("admin@example.test"),
+                org.mockito.ArgumentMatchers.eq("Admin"),
+                link.capture()
+        );
+        org.junit.jupiter.api.Assertions.assertTrue(
+                link.getValue().startsWith("https://prodetect.live/reset-password?token="));
+        var savedToken = org.mockito.ArgumentCaptor.forClass(PasswordResetToken.class);
+        verify(tokens).save(savedToken.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                SecurityHash.sha256(link.getValue().substring(link.getValue().indexOf("token=") + 6)),
+                savedToken.getValue().getTokenHash());
+    }
 
     @Test
     void confirmsPasswordResetOnce() {

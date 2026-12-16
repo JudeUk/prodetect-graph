@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.doThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class SmtpEmailServiceTest {
 
@@ -29,7 +30,33 @@ class SmtpEmailServiceTest {
                 "https://example.test/activate?token=raw"
         );
 
-        verify(mailSender).send(any(SimpleMailMessage.class));
+        var message = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(message.capture());
+        assertEquals("no-reply@example.test", message.getValue().getFrom());
+        assertEquals("admin@example.test", message.getValue().getTo()[0]);
+    }
+
+    @Test
+    void sendsPasswordResetFromConfiguredSender() {
+        JavaMailSender mailSender = mock(JavaMailSender.class);
+        SmtpEmailService service = new SmtpEmailService(
+                mailSender,
+                "info@prodetect.live",
+                "smtp.hostinger.com"
+        );
+
+        service.sendPasswordReset(
+                "admin@example.test",
+                "Jane",
+                "https://example.test/reset?token=raw"
+        );
+
+        var message = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(message.capture());
+        assertEquals("info@prodetect.live", message.getValue().getFrom());
+        assertEquals("admin@example.test", message.getValue().getTo()[0]);
+        org.junit.jupiter.api.Assertions.assertTrue(
+                message.getValue().getText().contains("https://example.test/reset?token=raw"));
     }
 
     @Test

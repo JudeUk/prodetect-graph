@@ -1,6 +1,8 @@
 package com.prodetect.backend.auth;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -10,12 +12,14 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class InvitationService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(InvitationService.class);
 
     private final InvitationTokenRepository tokenRepository;
     private final UserAccountRepository userRepository;
@@ -60,14 +64,46 @@ public class InvitationService {
     }
     @Transactional
     public void createInvitation(UserAccount user, String actorUserId) {
+        boolean superAdmin = "PRODETECT_SUPER_ADMIN".equals(user.getRole());
+        if (superAdmin) {
+            LOGGER.info("{}Invitation creation entered; invitation transaction entered "
+                    + "(joining an existing transaction when present).", RecoveryDiagnostics.PREFIX);
+            RecoveryDiagnostics.logTransactionCompletion(LOGGER, "Invitation");
+        }
+        try {
+            createInvitationWithinTransaction(user, actorUserId, superAdmin);
+        } catch (RuntimeException failure) {
+            if (superAdmin) {
+                LOGGER.error("{}Invitation creation failed ({}); exception details redacted.",
+                        RecoveryDiagnostics.PREFIX, failure.getClass().getName(), RecoveryDiagnostics.sanitized(failure));
+            }
+            throw failure;
+        }
+    }
+
+    private void createInvitationWithinTransaction(UserAccount user, String actorUserId, boolean diagnostic) {
         Instant now = Instant.now();
-        for (InvitationToken existing :
-                tokenRepository.findAllByUserId(user.getId())) {
+        if (diagnostic) {
+            LOGGER.info("{}Reloading previous invitations before creation.", RecoveryDiagnostics.PREFIX);
+        }
+        List<InvitationToken> existingTokens = tokenRepository.findAllByUserId(user.getId());
+        if (diagnostic) {
+            LOGGER.info("{}Previous invitations reloaded: count={}.", RecoveryDiagnostics.PREFIX, existingTokens.size());
+        }
+        for (InvitationToken existing : existingTokens) {
             if (existing.getUsedAt() == null && !"USED".equals(existing.getStatus())
                     && existing.getRevokedAt() == null) {
                 existing.setStatus(invalidationStatus(existing, now));
                 existing.setRevokedAt(now);
+                if (diagnostic) {
+                    LOGGER.info("{}Saving invalidated invitation id={}.", RecoveryDiagnostics.PREFIX,
+                            RecoveryDiagnostics.invitationId(existing.getId()));
+                }
                 tokenRepository.save(existing);
+                if (diagnostic) {
+                    LOGGER.info("{}Invalidated invitation saved; transaction completion pending.",
+                            RecoveryDiagnostics.PREFIX);
+                }
             }
         }
 
@@ -80,15 +116,28 @@ public class InvitationService {
         token.setStatus("PENDING");
         token.setExpiresAt(now.plus(expirationMinutes, ChronoUnit.MINUTES));
         token.setCreatedAt(now);
+        if (diagnostic) {
+            LOGGER.info("{}New invitation record prepared; saving.", RecoveryDiagnostics.PREFIX);
+        }
         tokenRepository.save(token);
+        if (diagnostic) {
+            LOGGER.info("{}New invitation record saved; transaction completion pending.", RecoveryDiagnostics.PREFIX);
+        }
 
         String link = invitationBaseUrl + "/activate-account?token="
                 + URLEncoder.encode(rawToken, StandardCharsets.UTF_8);
+        if (diagnostic) {
+            LOGGER.info("{}Calling EmailService.sendInvitation.", RecoveryDiagnostics.PREFIX);
+        }
         emailService.sendInvitation(
                 user.getEmail(),
                 user.getFirstName(),
                 link
         );
+        if (diagnostic) {
+            LOGGER.info("{}EmailService.sendInvitation returned successfully; transaction completion pending.",
+                    RecoveryDiagnostics.PREFIX);
+        }
         auditService.record(actorUserId, user.getInstitutionId(),
                 "USER_INVITED");
     }

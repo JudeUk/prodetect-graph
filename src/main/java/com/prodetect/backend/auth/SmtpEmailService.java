@@ -8,6 +8,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.Set;
+
 @Service
 public class SmtpEmailService implements EmailService {
 
@@ -17,15 +19,24 @@ public class SmtpEmailService implements EmailService {
     private final JavaMailSender mailSender;
     private final String fromAddress;
     private final String smtpHost;
+    private final String smtpPort;
+    private final String smtpSsl;
+    private final String smtpStartTls;
 
     public SmtpEmailService(
             JavaMailSender mailSender,
             @Value("${app.email.from:}") String fromAddress,
-            @Value("${spring.mail.host:}") String smtpHost
+            @Value("${spring.mail.host:}") String smtpHost,
+            @Value("${spring.mail.port:465}") String smtpPort,
+            @Value("${spring.mail.properties.mail.smtp.ssl.enable:false}") String smtpSsl,
+            @Value("${spring.mail.properties.mail.smtp.starttls.enable:false}") String smtpStartTls
     ) {
         this.mailSender = mailSender;
         this.fromAddress = fromAddress;
         this.smtpHost = smtpHost;
+        this.smtpPort = smtpPort;
+        this.smtpSsl = smtpSsl;
+        this.smtpStartTls = smtpStartTls;
     }
 
     @Override
@@ -63,9 +74,14 @@ public class SmtpEmailService implements EmailService {
     }
 
     private void send(String recipient, String subject, String body, String messageType) {
+        LOGGER.info("{}SMTP send begins: type={}, host={}, port={}, ssl={}, starttls={}.",
+                RecoveryDiagnostics.PREFIX, messageType, safeHost(smtpHost),
+                smtpPort.matches("[0-9]{1,5}") ? smtpPort : "<invalid>",
+                RecoveryDiagnostics.knownValue(smtpSsl.toLowerCase(java.util.Locale.ROOT), Set.of("true", "false")),
+                RecoveryDiagnostics.knownValue(smtpStartTls.toLowerCase(java.util.Locale.ROOT), Set.of("true", "false")));
         if (smtpHost.isBlank() || fromAddress.isBlank()) {
-            LOGGER.warn("Cannot send {} email: SMTP host or sender address is not configured.",
-                    messageType);
+            LOGGER.error("{}Cannot send {} email: SMTP host or sender address is not configured.",
+                    RecoveryDiagnostics.PREFIX, messageType);
             throw new IllegalStateException(
                     "Email delivery is not configured."
             );
@@ -76,13 +92,25 @@ public class SmtpEmailService implements EmailService {
         message.setSubject(subject);
         message.setText(body);
         try {
+            LOGGER.info("{}Calling JavaMailSender.send: type={}.", RecoveryDiagnostics.PREFIX, messageType);
             mailSender.send(message);
+            LOGGER.info("{}JavaMailSender.send returned successfully: type={}.", RecoveryDiagnostics.PREFIX, messageType);
         } catch (MailException failure) {
-            LOGGER.error("SMTP delivery failed for {} email ({}).",
-                    messageType, failure.getClass().getSimpleName());
+            LOGGER.error("{}SMTP delivery failed for {} email ({}); exception details redacted.",
+                    RecoveryDiagnostics.PREFIX, messageType, failure.getClass().getName(),
+                    RecoveryDiagnostics.sanitized(failure));
             throw new IllegalStateException(
                     "Email delivery failed (" + failure.getClass().getSimpleName() + ")."
             );
+        } catch (RuntimeException failure) {
+            LOGGER.error("{}SMTP send failed for {} email ({}); exception details redacted.",
+                    RecoveryDiagnostics.PREFIX, messageType, failure.getClass().getName(),
+                    RecoveryDiagnostics.sanitized(failure));
+            throw failure;
         }
+    }
+
+    private static String safeHost(String host) {
+        return host.matches("[A-Za-z0-9.-]{1,253}") ? host : "<invalid>";
     }
 }

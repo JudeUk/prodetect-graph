@@ -17,10 +17,17 @@ public class AuditService {
 
     @Transactional
     public void record(String actorUserId, String institutionId, String action) {
+        recordForUser(actorUserId, institutionId, action, null);
+    }
+
+    @Transactional
+    public void recordForUser(String actorUserId, String institutionId, String action,
+                              String targetUserId) {
         AuditEvent event = new AuditEvent();
         event.setId(UUID.randomUUID().toString());
         event.setActorUserId(actorUserId);
         event.setInstitutionId(institutionId);
+        event.setTargetUserId(targetUserId);
         event.setAction(action);
         event.setCreatedAt(Instant.now());
         repository.save(event);

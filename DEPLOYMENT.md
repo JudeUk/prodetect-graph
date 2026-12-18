@@ -63,6 +63,20 @@ Both invitation creation (`InvitationService`) and password-reset requests (`Pas
 
 Bootstrap delivery failure aborts startup and rolls back its database transaction, so the next start can retry. Email delivery and the database commit are not atomic: an email could be delivered even if the subsequent commit fails, and that link would not work. A production-grade transactional outbox is needed for reliable delivery.
 
+### Reissue an initial Super Admin invitation
+
+This is a one-time operator command, not an API endpoint. Deploy the version containing the command, then use an authorized Render Shell on that service. Ensure the shell has the service's `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, SMTP settings, `EMAIL_FROM`, `APP_BASE_URL`, and `SUPER_ADMIN_EMAIL` environment variables. Set `SUPER_ADMIN_EMAIL` to the existing Super Admin's email; never print passwords or tokens. Keep `SUPER_ADMIN_BOOTSTRAP_ENABLED=false`.
+
+From the deployed container's `/app` directory, run exactly:
+
+```bash
+java -jar app.jar --reissue-super-admin-invitation
+```
+
+The command starts no web server or bootstrap runner and exits after one attempt. It locks and verifies the existing account is an `INVITED` Super Admin, revokes its unused invitations, and sends a fresh link using the configured expiry. It creates no user. A successful transaction records `SUPER_ADMIN_INVITATION_REISSUED` with the target user ID; the actor is recorded as a system operation, so retain Render's operator access logs for attribution. A successful SMTP call is not proof of inbox delivery.
+
+An email failure rolls back the database changes; resolve the failure before retrying. SMTP and the database cannot commit atomically: if mail is accepted but the transaction subsequently fails, the new link will not work, and the previous invitation remains valid if unexpired. Concurrent activation or reissue can result in a transaction conflict; check the account status before retrying. Never share links or tokens.
+
 ### Test activation
 
 1. Configure Neo4j and a test SMTP provider, set `SUPER_ADMIN_BOOTSTRAP_ENABLED=true`, `SUPER_ADMIN_EMAIL` and `APP_BASE_URL`, and start the backend. Check the recipient mailbox for the link; never share its token in logs or tickets.

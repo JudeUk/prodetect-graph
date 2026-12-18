@@ -7,6 +7,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -213,6 +214,40 @@ class InvitationServiceTest {
                 mock(PasswordEncoder.class), audit, "https://frontend.example.test", 1440);
         assertThrows(IllegalStateException.class, () -> service.createInvitation(account, "actor"));
         verify(audit, never()).record(any(), any(), any());
+    }
+
+    @Test
+    void reissueRevokesUnusedTokensAndKeepsUsedOrRevokedTokensUnchanged() {
+        InvitationTokenRepository tokens = mock(InvitationTokenRepository.class);
+        EmailService email = mock(EmailService.class);
+        UserAccount account = user();
+        account.setEmail("admin@example.test");
+        InvitationToken expired = token("expired");
+        expired.setExpiresAt(Instant.now().minusSeconds(1));
+        InvitationToken used = token("used");
+        used.setUsedAt(Instant.now());
+        InvitationToken revoked = token("revoked");
+        revoked.setRevokedAt(Instant.now());
+        when(tokens.findAllByUserId("user-1")).thenReturn(List.of(expired, used, revoked));
+        InvitationService service = new InvitationService(tokens, mock(UserAccountRepository.class),
+                mock(InstitutionRepository.class), email, mock(PasswordEncoder.class),
+                mock(AuditService.class), "https://frontend.example.test", 30);
+
+        Instant before = Instant.now();
+        service.createInvitation(account, null);
+
+        org.junit.jupiter.api.Assertions.assertNotNull(expired.getRevokedAt());
+        assertNull(used.getRevokedAt());
+        var saved = org.mockito.ArgumentCaptor.forClass(InvitationToken.class);
+        verify(tokens, org.mockito.Mockito.times(2)).save(saved.capture());
+        InvitationToken fresh = saved.getAllValues().get(1);
+        assertEquals("user-1", fresh.getUserId());
+        org.junit.jupiter.api.Assertions.assertTrue(fresh.getExpiresAt().isAfter(before.plusSeconds(29 * 60)));
+        var link = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(email).sendInvitation(any(), any(), link.capture());
+        String prefix = "https://frontend.example.test/activate-account?token=";
+        org.junit.jupiter.api.Assertions.assertTrue(link.getValue().startsWith(prefix));
+        assertEquals(SecurityHash.sha256(link.getValue().substring(prefix.length())), fresh.getTokenHash());
     }
 
     private InvitationService service(

@@ -12,6 +12,7 @@ public class AuditEvent {
     private String id;
     private String actorUserId;
     private String institutionId;
+    private String targetUserId;
     private String action;
     private Instant createdAt;
 
@@ -26,6 +27,10 @@ public class AuditEvent {
     public String getInstitutionId() { return institutionId; }
     public void setInstitutionId(String institutionId) {
         this.institutionId = institutionId;
+    }
+    public String getTargetUserId() { return targetUserId; }
+    public void setTargetUserId(String targetUserId) {
+        this.targetUserId = targetUserId;
     }
     public String getAction() { return action; }
     public void setAction(String action) { this.action = action; }

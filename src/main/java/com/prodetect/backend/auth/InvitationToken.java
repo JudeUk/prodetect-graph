@@ -13,6 +13,7 @@ public class InvitationToken {
     private String tokenHash;
     private String userId;
     private String institutionId;
+    private String status;
     private Instant expiresAt;
     private Instant usedAt;
     private Instant revokedAt;
@@ -30,6 +31,8 @@ public class InvitationToken {
     public void setInstitutionId(String institutionId) {
         this.institutionId = institutionId;
     }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
     public Instant getUsedAt() { return usedAt; }

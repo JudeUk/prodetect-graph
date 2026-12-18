@@ -237,11 +237,13 @@ class InvitationServiceTest {
         service.createInvitation(account, null);
 
         org.junit.jupiter.api.Assertions.assertNotNull(expired.getRevokedAt());
+        assertEquals("EXPIRED", expired.getStatus());
         assertNull(used.getRevokedAt());
         var saved = org.mockito.ArgumentCaptor.forClass(InvitationToken.class);
         verify(tokens, org.mockito.Mockito.times(2)).save(saved.capture());
         InvitationToken fresh = saved.getAllValues().get(1);
         assertEquals("user-1", fresh.getUserId());
+        assertEquals("PENDING", fresh.getStatus());
         org.junit.jupiter.api.Assertions.assertTrue(fresh.getExpiresAt().isAfter(before.plusSeconds(29 * 60)));
         var link = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(email).sendInvitation(any(), any(), link.capture());

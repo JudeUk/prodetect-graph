@@ -63,8 +63,9 @@ public class InvitationService {
         Instant now = Instant.now();
         for (InvitationToken existing :
                 tokenRepository.findAllByUserId(user.getId())) {
-            if (existing.getUsedAt() == null
+            if (existing.getUsedAt() == null && !"USED".equals(existing.getStatus())
                     && existing.getRevokedAt() == null) {
+                existing.setStatus(invalidationStatus(existing, now));
                 existing.setRevokedAt(now);
                 tokenRepository.save(existing);
             }
@@ -76,6 +77,7 @@ public class InvitationService {
         token.setTokenHash(SecurityHash.sha256(rawToken));
         token.setUserId(user.getId());
         token.setInstitutionId(user.getInstitutionId());
+        token.setStatus("PENDING");
         token.setExpiresAt(now.plus(expirationMinutes, ChronoUnit.MINUTES));
         token.setCreatedAt(now);
         tokenRepository.save(token);
@@ -108,6 +110,9 @@ public class InvitationService {
                 ));
         if (token.getUsedAt() != null
                 || token.getRevokedAt() != null
+                || "USED".equals(token.getStatus())
+                || "REVOKED".equals(token.getStatus())
+                || "EXPIRED".equals(token.getStatus())
                 || token.getExpiresAt() == null
                 || !token.getExpiresAt().isAfter(Instant.now())) {
             throw new IllegalArgumentException(
@@ -148,6 +153,7 @@ public class InvitationService {
         user.setUpdatedAt(now);
         userRepository.save(user);
         token.setUsedAt(now);
+        token.setStatus("USED");
         tokenRepository.save(token);
         auditService.record(user.getId(), user.getInstitutionId(),
                 "INVITATION_ACCEPTED");
@@ -160,7 +166,9 @@ public class InvitationService {
         boolean revoked = false;
         for (InvitationToken token :
                 tokenRepository.findAllByUserId(userId)) {
-            if (token.getUsedAt() == null && token.getRevokedAt() == null) {
+            if (token.getUsedAt() == null && !"USED".equals(token.getStatus())
+                    && token.getRevokedAt() == null) {
+                token.setStatus(invalidationStatus(token, now));
                 token.setRevokedAt(now);
                 tokenRepository.save(token);
                 revoked = true;
@@ -177,5 +185,13 @@ public class InvitationService {
                 ));
         auditService.record(actorUserId, user.getInstitutionId(),
                 "INVITATION_REVOKED");
+    }
+
+    private String invalidationStatus(InvitationToken token, Instant now) {
+        if ("REVOKED".equals(token.getStatus())) {
+            return "REVOKED";
+        }
+        return "EXPIRED".equals(token.getStatus()) || (token.getExpiresAt() != null
+                && !token.getExpiresAt().isAfter(now)) ? "EXPIRED" : "REVOKED";
     }
 }

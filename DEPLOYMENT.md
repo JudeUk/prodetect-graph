@@ -50,6 +50,8 @@ Other application settings:
 | Variable | Value |
 |---|---|
 | `SUPER_ADMIN_BOOTSTRAP_ENABLED` | `true` only during initial setup; otherwise `false` |
+| `SUPER_ADMIN_INVITATION_RECOVERY_ENABLED` | `true` to check and recover the existing Super Admin invitation on startup; defaults to `false` |
+| `SUPER_ADMIN_INVITATION_RECOVERY_COOLDOWN_MINUTES` | Minimum minutes between recovery attempts; defaults to `15` |
 | `SUPER_ADMIN_EMAIL` | Email address for the initial Super Admin |
 | `APP_BASE_URL` | Frontend origin, for example `https://prodetect.live` |
 | `PASSWORD_RESET_BASE_URL` | Password-reset frontend URL, for example `https://prodetect.live/reset-password` |
@@ -57,11 +59,17 @@ Other application settings:
 
 Bootstrap is disabled by default. When enabled, it creates an invited Super Admin only if no Super Admin exists; no password is configured on the server. It sends a single-use link to `{APP_BASE_URL}/activate-account?token=...`. `APP_BASE_URL` must be HTTPS, except for localhost development. Replace the former `INVITATION_BASE_URL` and `PRODETECT_BOOTSTRAP_SUPER_ADMIN_*` settings with the settings above. Set `INVITATION_EXPIRATION_MINUTES` if the default of 1440 minutes is unsuitable.
 
-The Neo4j account requires permission to create the `prodetect_bootstrap_lock` uniqueness constraint when bootstrap is enabled, and to read and write `BootstrapLock` nodes. Review existing constraints and duplicate lock nodes before enabling this in an existing database. Failure to create the constraint stops startup; do not bypass it for multi-instance deployments.
+When recovery is enabled, startup checks the existing Super Admin identified by `SUPER_ADMIN_EMAIL`. It does nothing for an active account or a valid unused invitation. If an invited account has no valid invitation and the cooldown has elapsed, it preserves the old records and sends a replacement. Recovery never creates an account; enable bootstrap separately for first-time creation. An invalid configured email or a mismatch with the existing Super Admin fails startup.
+
+The cooldown uses the latest invitation creation or recorded bootstrap/recovery attempt, including failed attempts. A failed email rolls back the user and invitation changes but retains the attempt, so the next attempt occurs only on a later startup after the cooldown. A process crash can likewise postpone recovery until a later restart. The manual command below bypasses this cooldown.
+
+Invitation records now include a `status` (`PENDING`, `USED`, `EXPIRED`, or `REVOKED`), in addition to the existing timestamps. Older records remain valid without a status and are classified when recovery inspects them; expiry is not marked until such an inspection or replacement. `InvitationRecoveryAttempt` nodes store the bootstrap scope, attempt time and, for existing users, user ID, never raw tokens. No data migration or sample data is required.
+
+The Neo4j account requires permission to create the `prodetect_bootstrap_lock` uniqueness constraint when bootstrap **or recovery** is enabled, and to read and write `BootstrapLock` nodes. Review existing constraints and duplicate lock nodes before enabling either in an existing database. Failure to create the constraint stops startup; do not bypass it for multi-instance deployments.
 
 Both invitation creation (`InvitationService`) and password-reset requests (`PasswordResetService`) invoke the shared `EmailService`; the existing `SmtpEmailService` sends both email types through Spring Boot's configured `JavaMailSender`. The sender address is taken from `EMAIL_FROM`. Missing SMTP host/sender configuration and send failures are logged without logging recipient addresses, credentials, email contents, or tokens; the request/bootstrap fails rather than reporting delivery success.
 
-Bootstrap delivery failure aborts startup and rolls back its database transaction, so the next start can retry. Email delivery and the database commit are not atomic: an email could be delivered even if the subsequent commit fails, and that link would not work. A production-grade transactional outbox is needed for reliable delivery.
+Bootstrap or recovery delivery failure aborts that startup and rolls back its invitation transaction. A later startup can retry after the cooldown. Email delivery and the database commit are not atomic: an email could be delivered even if the subsequent commit fails, and that link would not work. A production-grade transactional outbox is needed for reliable delivery.
 
 ### Reissue an initial Super Admin invitation
 
@@ -84,7 +92,7 @@ An email failure rolls back the database changes; resolve the failure before ret
 3. Log in using `POST /api/auth/login` with the email and chosen password. Retry the activation token: it must be rejected. Restart with bootstrap enabled and verify no new invitation is created, then disable bootstrap.
 4. As Super Admin, create an institution and invite its first admin through `POST /api/institutions/{institutionId}/admins`. As that admin, invite an admin or analyst with `POST /api/users/invitations`. Each recipient uses the same activation link and endpoint. Their institution must be active.
 
-Unit tests do not verify actual SMTP delivery, concurrent Neo4j bootstrap/token consumption, or complete tenant isolation. Verify those in a dedicated integration environment before production.
+Unit tests do not verify actual SMTP delivery, Neo4j concurrency, or complete tenant isolation. An opt-in concurrency test targets a **fresh disposable Neo4j database** and leaves test records there. Set `PRODETECT_RECOVERY_TEST_DISPOSABLE_DB=true` and `PRODETECT_TEST_NEO4J_URI`, `PRODETECT_TEST_NEO4J_USERNAME`, and `PRODETECT_TEST_NEO4J_PASSWORD`, then run `./mvnw -Dtest=SuperAdminRecoveryConcurrencyTest test`. Never point this test at production.
 
 ## 3. Build and run
 

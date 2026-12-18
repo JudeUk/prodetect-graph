@@ -15,9 +15,10 @@ class SuperAdminBootstrapTest {
     private final Neo4jClient client = mock(Neo4jClient.class, RETURNS_DEEP_STUBS);
     private final UserAccountRepository users = mock(UserAccountRepository.class);
     private final InvitationService invitations = mock(InvitationService.class);
+    private final InvitationRecoveryAttemptService attempts = mock(InvitationRecoveryAttemptService.class);
     private final Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
     private final SuperAdminBootstrap bootstrap =
-            new SuperAdminBootstrap(client, users, invitations, validator);
+            new SuperAdminBootstrap(client, users, invitations, attempts, validator);
 
     @Test
     void createsInvitedSuperAdminWithoutPassword() {
@@ -30,6 +31,7 @@ class SuperAdminBootstrapTest {
         assertNull(user.getValue().getPasswordHash());
         assertNull(user.getValue().getInstitutionId());
         verify(invitations).createInvitation(user.getValue(), null);
+        verify(attempts).record(isNull(), any());
     }
 
     @Test
@@ -55,12 +57,34 @@ class SuperAdminBootstrapTest {
                 .when(invitations).createInvitation(any(), isNull());
         assertThrows(IllegalStateException.class,
                 () -> bootstrap.initialize("admin@example.test"));
+        verify(attempts).record(isNull(), any());
+    }
+
+    @Test
+    void initialCreationRespectsCooldownAfterFailure() {
+        when(attempts.isCoolingDown(isNull(), any())).thenReturn(true);
+        bootstrap.initialize("admin@example.test");
+        verify(users, never()).save(any());
+        verifyNoInteractions(invitations);
+        verify(attempts, never()).record(any(), any());
     }
 
     @Test
     void disabledBootstrapDoesNotTouchDatabase() {
-        BootstrapService runner = new BootstrapService(client, bootstrap, false, "");
+        BootstrapService runner = new BootstrapService(
+                client, bootstrap, mock(SuperAdminInvitationRecovery.class), false, false, "");
         runner.run(null);
         verifyNoInteractions(client, users, invitations);
+    }
+
+    @Test
+    void recoveryCanRunWithoutEnablingAccountCreation() {
+        SuperAdminInvitationRecovery recovery = mock(SuperAdminInvitationRecovery.class);
+        BootstrapService runner = new BootstrapService(client, bootstrap, recovery,
+                false, true, "admin@example.test");
+        runner.run(null);
+        verify(recovery).recover("admin@example.test");
+        verify(users, never()).save(any());
+        verifyNoInteractions(invitations);
     }
 }
